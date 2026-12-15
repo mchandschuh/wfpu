@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/wfpu/wfpu.schema.json",
+  "title": "wfpu configuration",
+  "description": "Desired managed network-lockdown state for wfpu (schemaVersion 1). Full profile: used for merge/replace. For --mode remove the CLI relaxes every non-key 'required' constraint and allows null map values. See .docs/cli/02-config-format.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "description": { "type": "string" },
+
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["persistent", "dynamic"], "default": "persistent" },
+        "bootTimeBlock": { "type": "boolean", "default": true }
+      }
+    },
+
+    "interfaces": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "guid": { "$ref": "#/$defs/guid" },
+          "alias": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+
+    "addressSets": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": { "$ref": "#/$defs/address" }
+      }
+    },
+
+    "macSets": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": { "$ref": "#/$defs/mac" }
+      }
+    },
+
+    "programs": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "path": { "type": "string", "pattern": "\\.exe$" },
+          "service": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+          "requireSignature": { "type": "string", "minLength": 1 },
+          "vmCreatorId": { "$ref": "#/$defs/guid" }
+        },
+        "allOf": [
+          {
+            "if": { "required": ["vmCreatorId"] },
+            "then": { "not": { "anyOf": [ { "required": ["path"] }, { "required": ["service"] }, { "required": ["requireSignature"] } ] } }
+          }
+        ]
+      }
+    },
+
+    "link": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["default"],
+        "properties": {
+          "default": { "enum": ["block", "permit"] },
+          "allowEtherTypes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "anyOf": [
+                { "enum": ["eapol", "arp", "ipv4", "ipv6"] },
+                { "type": "string", "pattern": "^0x[0-9A-Fa-f]{4}$" }
+              ]
+            }
+          },
+          "macPinEtherTypes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "enum": ["eapol", "arp", "ipv4", "ipv6"] },
+            "default": ["arp", "ipv4"]
+          }
+        }
+      }
+    },
+
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wfp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["interfaces"],
+          "properties": {
+            "interfaces": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/interfaceRef" } },
+            "inbound": { "enum": ["block", "permit"], "default": "block" },
+            "outbound": { "enum": ["block", "permit"], "default": "block" },
+            "layers": { "type": "array", "uniqueItems": true, "items": { "enum": ["ip", "transport"] }, "default": ["ip", "transport"] }
+          }
+        },
+        "firewall": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "profiles": { "type": "array", "uniqueItems": true, "items": { "enum": ["domain", "private", "public"] }, "default": ["domain", "private", "public"] },
+            "enabled": { "type": "boolean", "default": true },
+            "inbound": { "enum": ["block", "allow", "notConfigured"], "default": "block" },
+            "outbound": { "enum": ["block", "allow", "notConfigured"], "default": "block" }
+          }
+        }
+      }
+    },
+
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/rule" }
+    },
+
+    "firewall": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "builtinAllowRules": { "enum": ["disabled", "unmanaged"], "default": "unmanaged" },
+        "ruleGroup": { "type": "string", "minLength": 1, "default": "wfpu" }
+      }
+    },
+
+    "wsl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vmCreatorId": { "$ref": "#/$defs/guid", "default": "40E0AC32-46A5-438A-A0B2-2B479E8F2E90" },
+        "hyperv": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "inbound": { "enum": ["block", "allow"], "default": "block" },
+            "outbound": { "enum": ["block", "allow"], "default": "block" },
+            "allowHostPolicyMerge": { "type": "boolean" },
+            "loopbackEnabled": { "type": "boolean" },
+            "builtinAllowRules": { "enum": ["disabled", "unmanaged"], "default": "unmanaged" }
+          }
+        },
+        "wslconfig": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": { "type": "string", "default": "%USERPROFILE%\\.wslconfig" },
+            "networkingMode": { "enum": ["nat", "mirrored", "none"] },
+            "firewall": { "type": "boolean" },
+            "dnsTunneling": { "type": "boolean" },
+            "autoProxy": { "type": "boolean" }
+          }
+        }
+      }
+    },
+
+    "wlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/ssid" } },
+        "block": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/ssid" } },
+        "denyAllOthers": { "type": "boolean" }
+      }
+    },
+
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "names"],
+        "properties": {
+          "address": { "$ref": "#/$defs/ipv4" },
+          "names": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/hostname" } }
+        }
+      }
+    },
+
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bindings": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "disable": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/componentId" } },
+              "enable": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/componentId" } }
+            }
+          }
+        },
+        "registry": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "path", "name", "type", "value"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "path": { "type": "string", "pattern": "^HK(LM|CU):\\\\" },
+              "name": { "type": "string", "minLength": 1 },
+              "type": { "enum": ["dword", "qword", "string", "expandString"] },
+              "value": { "type": ["integer", "string"] }
+            }
+          }
+        }
+      }
+    },
+
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subcategories": {
+          "type": "object",
+          "additionalProperties": { "enum": ["none", "success", "failure", "success,failure"] }
+        },
+        "securityLogMaxSizeMB": { "type": "integer", "minimum": 20, "maximum": 4096 }
+      }
+    },
+
+    "capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bootTask": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "components": { "enum": ["nics", "all"], "default": "nics" },
+            "packetSize": { "type": "integer", "minimum": 0, "default": 0 },
+            "fileSizeMB": { "type": "integer", "minimum": 1, "maximum": 8192, "default": 512 },
+            "directory": { "type": "string", "minLength": 3 },
+            "rotate": { "type": "integer", "minimum": 1, "maximum": 100, "default": 1 }
+          }
+        }
+      }
+    }
+  },
+
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+    "ref": { "type": "string", "pattern": "^@[a-z0-9][a-z0-9-]{0,62}$" },
+    "guid": { "type": "string", "pattern": "^\\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\}?$" },
+    "ipv4": { "type": "string", "pattern": "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$" },
+    "address": {
+      "description": "IPv4 address, CIDR subnet (a.b.c.d/n) or inclusive range (a.b.c.d-e.f.g.h).",
+      "type": "string",
+      "pattern": "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}((/([0-9]|[12]\\d|3[0-2]))|(-(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))?$"
+    },
+    "mac": { "type": "string", "pattern": "^[0-9A-Fa-f]{2}([-:][0-9A-Fa-f]{2}){5}$" },
+    "hostname": { "type": "string", "pattern": "^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$" },
+    "ssid": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "componentId": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+    "interfaceRef": {
+      "anyOf": [
+        { "$ref": "#/$defs/name" },
+        { "const": "*" },
+        { "const": "*physical" }
+      ]
+    },
+    "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "portRange": { "type": "string", "pattern": "^\\d{1,5}-\\d{1,5}$" },
+    "portSpec": {
+      "anyOf": [
+        { "$ref": "#/$defs/port" },
+        { "$ref": "#/$defs/portRange" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "anyOf": [ { "$ref": "#/$defs/port" }, { "$ref": "#/$defs/portRange" } ] } }
+      ]
+    },
+    "remoteSpec": {
+      "anyOf": [
+        { "$ref": "#/$defs/ref" },
+        { "$ref": "#/$defs/address" },
+        { "const": "any" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "anyOf": [ { "$ref": "#/$defs/ref" }, { "$ref": "#/$defs/address" } ] } }
+      ]
+    },
+    "macSpec": {
+      "anyOf": [
+        { "$ref": "#/$defs/ref" },
+        { "$ref": "#/$defs/mac" },
+        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "anyOf": [ { "$ref": "#/$defs/ref" }, { "$ref": "#/$defs/mac" } ] } }
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "action", "direction", "interface", "protocol", "remote"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "description": { "type": "string" },
+        "action": { "enum": ["allow", "deny"] },
+        "direction": { "enum": ["outbound", "inbound"] },
+        "interface": { "$ref": "#/$defs/interfaceRef" },
+        "program": { "anyOf": [ { "$ref": "#/$defs/ref" }, { "type": "string", "pattern": "\\.exe$" } ] },
+        "protocol": { "anyOf": [ { "enum": ["tcp", "udp", "icmp", "any"] }, { "type": "integer", "minimum": 0, "maximum": 255 } ] },
+        "remote": { "$ref": "#/$defs/remoteSpec" },
+        "remotePort": { "$ref": "#/$defs/portSpec" },
+        "localPort": { "$ref": "#/$defs/portSpec" },
+        "remoteMac": { "$ref": "#/$defs/macSpec" },
+        "icmp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "integer", "minimum": 0, "maximum": 255 },
+            "code": { "type": "integer", "minimum": 0, "maximum": 255 }
+          }
+        },
+        "enforce": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["link", "wfp", "firewall", "hyperv"] } },
+        "returnTraffic": { "type": "boolean" },
+        "allowBroad": { "type": "boolean", "default": false }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "protocol": { "enum": ["icmp", "any"] } }, "required": ["protocol"] },
+          "then": { "not": { "anyOf": [ { "required": ["remotePort"] }, { "required": ["localPort"] } ] } }
+        },
+        {
+          "if": { "required": ["icmp"] },
+          "then": { "properties": { "protocol": { "const": "icmp" } } }
+        },
+        {
+          "if": { "properties": { "action": { "const": "deny" } }, "required": ["action"] },
+          "then": { "not": { "anyOf": [ { "required": ["remoteMac"] }, { "required": ["returnTraffic"] } ] } }
+        }
+      ]
+    }
+  }
+}

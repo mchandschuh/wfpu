@@ -1,0 +1,24 @@
+# Packet captures, traces and WFP state dumps: large, and may contain payloads,
+# MAC addresses and hostnames. Keep them outside the repository, never in git.
+*.etl
+*.cab
+*.pcap
+*.pcapng
+wfpstate*.xml
+filters*.xml
+diagnostics-*/
+
+# Raw PowerShell transcripts contain unrelated personal activity.
+PowerShell_transcript*.txt
+
+# Firewall / audit-policy backups (binary, host-specific)
+*.wfw
+
+# .NET build output
+bin/
+obj/
+out/
+artifacts/
+*.user
+.vs/
+TestResults/

@@ -1,0 +1,8 @@
+{
+  "$schema": "../schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "description": "Use with --mode merge. The phone hotspot came up on another subnet (an iPhone hotspot serves DHCP from 172.20.10.1). Sets replace as a whole, so list every address to keep.",
+  "addressSets": {
+    "dhcp-phone": ["192.168.43.1", "172.20.10.1"]
+  }
+}

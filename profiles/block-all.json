@@ -1,0 +1,15 @@
+{
+  "$schema": "../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "name": "block-all",
+  "description": "No network at all on physical adapters (Wi-Fi, Ethernet): WFP default blocks at the IP-packet and transport layers, global boot-time blocks, and Windows Firewall default block in and out with every built-in allow rule disabled. Loopback (localhost) keeps working. Undo with 'wfpu apply --mode replace' of a less strict config, or 'wfpu reset'.",
+
+  "persistence": { "mode": "persistent", "bootTimeBlock": true },
+
+  "defaults": {
+    "wfp":      { "interfaces": ["*physical"], "inbound": "block", "outbound": "block", "layers": ["ip", "transport"] },
+    "firewall": { "profiles": ["domain", "private", "public"], "enabled": true, "inbound": "block", "outbound": "block" }
+  },
+
+  "firewall": { "builtinAllowRules": "disabled", "ruleGroup": "wfpu" }
+}

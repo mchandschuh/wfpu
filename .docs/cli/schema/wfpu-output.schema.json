@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/wfpu/wfpu-output.schema.json",
+  "title": "wfpu --json output envelope",
+  "description": "Every `wfpu <command> --json` invocation writes exactly one document of this shape to stdout. The process exit code equals `exitCode`. C# type: Wfpu.Query.JsonEnvelope (Wfpu.Core). `data` is the command's view record (for example Wfpu.Query.SummaryView), serialized camelCase. Its members may grow within a schemaVersion; renames and removals bump schemaVersion.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "command", "version", "generatedAt", "elevated", "ok", "exitCode", "unavailable", "warnings", "data", "error"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "command": {
+      "type": "string",
+      "description": "Command path without the program name, e.g. \"query summary\", \"version\". Empty for a usage error at the root."
+    },
+    "version": { "type": "string", "description": "Tool version, e.g. 0.1.0+<git commit>" },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "elevated": { "type": "boolean", "description": "Whether the process ran elevated (affects what could be read)" },
+    "ok": { "type": "boolean", "description": "True when the command ran (data present, possibly partial). False when error is set." },
+    "exitCode": {
+      "type": "integer",
+      "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      "description": "0 ok/allowed, 1 blocked, 2 usage/validation/not implemented, 3 drift, 4 rolled back, 5 rollback failed, 6 needs elevation, 7 partial view, 8 internal error"
+    },
+    "unavailable": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Layers or sources that could not be read, with the reason (e.g. needs elevation)"
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "data": {
+      "description": "Command-specific view. Null when ok is false, or when nothing could be read (exitCode 6).",
+      "type": ["object", "null"]
+    },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "enum": ["usage", "not_implemented", "internal"] },
+            "message": { "type": "string" }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "ok": { "const": false } } }, "then": { "properties": { "error": { "type": "object" }, "data": { "type": "null" } } } },
+    { "if": { "properties": { "ok": { "const": true } } }, "then": { "properties": { "error": { "type": "null" } } } }
+  ]
+}

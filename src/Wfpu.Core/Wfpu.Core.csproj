@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Wfpu.Core: the reusable library. Read-only WFP / firewall / WLAN / Hyper-V readers and the
+    IQueryService used by the wfpu CLI. Reference this project (or the packed .nupkg) to compose
+    larger applications. No third-party dependencies.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Wfpu.Core</AssemblyName>
+    <RootNamespace>Wfpu</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public records are self-describing; don't force an XML comment on every member. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <IsPackable>true</IsPackable>
+    <PackageId>Wfpu.Core</PackageId>
+    <Description>Read-only Windows Filtering Platform, Windows Firewall, WLAN and Hyper-V firewall query library (wfpu).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wfpu.Tests" />
+  </ItemGroup>
+</Project>

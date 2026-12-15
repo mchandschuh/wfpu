@@ -1,0 +1,14 @@
+{
+  "$schema": "../schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "description": "Use with --mode remove (remove profile: keys only, null map values). Retires the phone hotspot: its DHCP rule, its address set, and its SSID allow entry. The deny-all and everything else stay.",
+  "rules": [
+    { "id": "dhcp-reply-phone" }
+  ],
+  "addressSets": {
+    "dhcp-phone": null
+  },
+  "wlan": {
+    "allow": ["Phone Hotspot"]
+  }
+}

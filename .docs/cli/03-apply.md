@@ -1,0 +1,150 @@
+# 03: `wfpu plan` / `apply`: modes, ordering, safety
+
+```
+wfpu plan  <file.json> --mode merge|remove|replace [--scope …] [--exit-code] [--json]
+wfpu apply <file.json> --mode merge|remove|replace [--scope …] [--dry-run] [--yes]
+           [--confirm-timeout <sec>] [--no-snapshot] [--allow-baseline-changes] [--restart-wsl]
+wfpu confirm | wfpu revert
+wfpu test  <file.json> [--scope …] [--json]
+wfpu snapshot list | create [--label x] | restore <id>
+wfpu remove-all --yes-i-am-sure [--scope …]
+```
+
+`--mode` is **required**. There is deliberately no default, so a fragment file can't accidentally
+be applied as `replace`.
+
+## The three modes
+
+Let **L** be the live managed state, **F** the file, and **D** the desired state after apply.
+Everything is computed per scope, at item granularity, using the keys from
+[02-config-format.md](02-config-format.md#item-identity-keys-per-section).
+
+| Mode | D = | Items in F | Items in L but not in F | Typical use |
+|---|---|---|---|---|
+| `merge` (additive) | L ⊕ F | created, or **replaced** if they differ | kept | Add a DHCP server, add a new allowed endpoint |
+| `remove` (subtractive) | L ∖ keys(F) | **deleted**. Only the keys are needed, so other fields may be omitted | kept | Drop a hotspot SSID and its DHCP rule |
+| `replace` (complete) | F (within the selected scopes) | created or updated | **deleted** | Converge the machine to a reviewed, full config. "Delete all, then apply" |
+
+Details:
+
+- **Fragment files** for `remove` only need the key fields:
+  `{ "rules": [ { "id": "dhcp-reply-phone" } ], "wlan": { "allow": ["Old SSID"] } }`.
+  `validate --mode remove` (and `apply --mode remove`) checks the file against the schema with
+  every non-key `required` constraint relaxed.
+- **Singletons** (`defaults.*`, `persistence`, `firewall`, `audit`, `capture`, `wlan.denyAllOthers`)
+  are overwritten by `merge` if present. Removing one, or omitting it under `replace`, would
+  relax the baseline (e.g. firewall default Block → NotConfigured), so it **requires
+  `--allow-baseline-changes`**. The values restored come from the ledger's recorded pre-wfpu state.
+- **Scope limiting:** `replace --scope wlan` replaces the WLAN filters only, and other scopes are
+  untouched even if the file contains them. Without `--scope`, `replace` covers **all** scopes. A
+  section missing from F therefore means "manage nothing here": its owned items are deleted
+  (with the baseline guard above).
+- **Foreign objects are never deleted** by any mode. The one exception is
+  `firewall.builtinAllowRules: "disabled"`, which *disables* (never deletes) foreign allow rules
+  and records which ones it disabled.
+
+### Worked examples
+
+```powershell
+# 1. Bootstrap: take over the current hand-built lockdown with a reviewed full config
+wfpu plan  examples\home-lockdown.json --mode replace
+wfpu apply examples\home-lockdown.json --mode replace --confirm-timeout 120
+
+# 2. A new hotspot subnet appeared: add its DHCP server (additive)
+wfpu apply examples\merge-add-dhcp-server.json --mode merge
+
+# 3. Retire the phone hotspot (subtractive)
+wfpu apply examples\remove-phone-hotspot.json --mode remove
+```
+
+## Plan output
+
+`plan` (and the first phase of `apply`) prints one line per realized object, grouped by scope.
+
+```
+wfpu plan examples\merge-add-dhcp-server.json --mode merge
+
+scope     action  item                             object                                         detail
+—         update  addressSets.dhcp-phone           (set)                                          + 172.20.10.1
+wfp       create  rules.dhcp-reply-phone           ip-in permit #2   (key 7a1c…)                  remote 172.20.10.1
+wfp       create  rules.dhcp-reply-phone           tp-in permit #2   (key 0be2…)                  udp 67→68 remote 172.20.10.1
+firewall  update  rules.dhcp-reply-phone           rule NA-dhcp-reply-phone                       RemoteAddress += 172.20.10.1
+                  0 delete · 2 create · 2 update · 31 unchanged          effect on access matrix: +1 flow (in udp 67→68 from 172.20.10.1)
+```
+
+**Implemented (read-only)** in this build: see [08-validate-plan-test.md](08-validate-plan-test.md). The real output
+also has an `unknown` action (that kind of object couldn't be read, e.g. without elevation → exit 7), a
+`replaces foreign …` note when an equivalent hand-made object exists, and a foreign-objects section. The
+access-matrix **effect** line isn't implemented yet.
+
+The **effect** line diffs the access matrix ([01-query.md](01-query.md#query-access-the-effective-access-matrix))
+before and after, so the reviewer sees what becomes reachable rather than just which objects change.
+`plan --exit-code` returns 3 when there is any change, which makes it usable as a drift check.
+
+## Apply pipeline
+
+```
+load → validate → resolve → read live → plan → confirm → snapshot → execute → verify → record
+                                                   │                      │ fail      │ fail
+                                                   └ --dry-run stops      └─ rollback ┘ → exit 4 (or 5)
+```
+
+1. **Resolve:** interface selectors become adapter GUID/LUID, `%ENV%` is expanded, signatures checked, references bound.
+2. **Read live:** enumerate owned objects (by markers) and the ledger.
+3. **Plan:** compute create, update and delete actions per realized object.
+4. **Confirm:** show the plan and ask y/N, unless `--yes`.
+5. **Snapshot** (on by default): save the WFP filters XML, `netsh advfirewall export`, the WLAN
+   filter list, the hosts file, the touched registry/binding values, and the ledger, to
+   `%ProgramData%\wfpu\snapshots\<timestamp>\`.
+6. **Execute** in the [safe order](#safe-ordering) below.
+7. **Verify:** re-read the live state and run `test` against D. Any mismatch counts as a failure.
+8. **Record:** update the ledger (applied config hash, previous values, objects disabled). Write
+   an Application event log entry (source `wfpu`) summarising the change.
+
+### Safe ordering
+
+The machine must never be more open mid-apply than it is at the start or the end.
+
+| Step | What | Why |
+|---|---|---|
+| 1 | **Add new blocks and tighten defaults** (link default block, wfp default blocks, **deny rules** in every layer, firewall and Hyper-V profile/VM defaults Block, `AllowHostPolicyMerge` off, wlan deny-all, disable foreign allow rules) | Closes things first |
+| 2 | **WFP: one transaction.** Delete old managed filters, add new ones (link incl. MAC pinning, guard, deny), commit. `FwpmTransactionBegin0` … `Commit0` | Atomic. Replace-mode "delete all, then apply" happens here with no observable gap. When MAC pinning is first added, its MAC-conditioned link permits replace the unconditioned ones in the same transaction |
+| 3 | **Firewall and Hyper-V rules: delete removed/changed allows, then create new/changed allows.** An update is delete + create | Not transactional. Deleting first fails closed |
+| 4 | WLAN allow/block entries, hosts lines, bindings, registry, `.wslconfig` keys, audit, capture | Low-risk scopes. `.wslconfig` changes take effect only after `wsl --shutdown`, which wfpu runs only with `--restart-wsl` (it stops every distro). Otherwise it prints a notice, and `test` reports `wsl: pending restart` |
+| 5 | **Relax baseline last**, only with `--allow-baseline-changes` (remove blocks, loosen defaults, re-enable foreign rules) | Opens things only at the very end |
+
+**What `replace` literally does:** it computes D = F and executes the delete set and create set
+in the order above. For WFP it is literally "delete all managed filters, then add all from F",
+inside one transaction. For non-transactional scopes, permits are removed before others are
+added, and blocks are never removed before their replacements exist. So the
+**intermediate state is never more permissive than either endpoint.**
+
+### Rollback and the dead-man switch
+
+- If execute or verify fails, wfpu restores the snapshot and exits **4**. If the restore itself
+  fails, it exits **5** and prints the snapshot path and the manual steps.
+- `--confirm-timeout <sec>`: after a successful apply, wfpu starts a SYSTEM scheduled task that
+  restores the snapshot when the timeout expires, unless `wfpu confirm` runs first. Use it when a
+  change could cut off the session you're testing from, for example when changing the Claude rule
+  from inside Claude Code.
+- `wfpu revert` restores the most recent snapshot immediately, which is the same as `snapshot restore <latest>`.
+
+## `wfpu test`: drift check
+
+Compares the file with the live state using `replace` semantics, within `--scope`, without
+changing anything.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Live state matches |
+| 3 | Drift. The report lists missing, extra and different items, and dynamic-session or foreign objects that change the access matrix |
+| 7 | Couldn't read some layers (non-elevated) |
+
+Intended use: a scheduled task at logon and every 15 min, which writes an event and shows a toast on 3.
+
+## `wfpu remove-all`: break-glass
+
+Deletes **every owned object** in the selected scopes, and restores ledger-recorded previous
+values (re-enables the foreign allow rules it disabled, restores registry and bindings, removes
+tagged hosts lines). It also removes the wfpu WFP provider and sublayers. It always snapshots first.
+Requires `--yes-i-am-sure`, and also accepts `--confirm-timeout`.

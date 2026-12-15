@@ -1,0 +1,69 @@
+{
+  "$schema": "../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "name": "claude-only",
+  "description": "Everything blocked except Claude Code (claude.exe) to the Anthropic API over HTTPS, plus DHCP so the adapter gets an address. DNS is not allowed: the Anthropic names are pinned in the hosts file. Set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 (see profiles/README.md) so Claude Code does not try telemetry, error reporting or update checks. Edit programs.claude.path to where claude.exe is installed.",
+
+  "persistence": { "mode": "persistent", "bootTimeBlock": true },
+
+  "addressSets": {
+    "anthropic-api":  ["160.79.104.0/23"],
+    "dhcp-broadcast": ["255.255.255.255"]
+  },
+
+  "programs": {
+    "claude": { "path": "%USERPROFILE%\\.local\\bin\\claude.exe" },
+    "dhcp":   { "path": "%SystemRoot%\\System32\\svchost.exe", "service": "Dhcp" }
+  },
+
+  "defaults": {
+    "wfp":      { "interfaces": ["*physical"], "inbound": "block", "outbound": "block", "layers": ["ip", "transport"] },
+    "firewall": { "profiles": ["domain", "private", "public"], "enabled": true, "inbound": "block", "outbound": "block" }
+  },
+
+  "rules": [
+    {
+      "id": "claude-https",
+      "action": "allow",
+      "description": "Claude Code to the Anthropic API",
+      "direction": "outbound",
+      "interface": "*physical",
+      "program": "@claude",
+      "protocol": "tcp",
+      "remote": "@anthropic-api",
+      "remotePort": 443,
+      "returnTraffic": true
+    },
+    {
+      "id": "dhcp-discover",
+      "action": "allow",
+      "description": "DHCP DISCOVER/REQUEST broadcast",
+      "direction": "outbound",
+      "interface": "*physical",
+      "program": "@dhcp",
+      "protocol": "udp",
+      "localPort": 68,
+      "remotePort": 67,
+      "remote": "@dhcp-broadcast",
+      "returnTraffic": false
+    },
+    {
+      "id": "dhcp-reply",
+      "action": "allow",
+      "description": "DHCP OFFER/ACK from any server. To accept only your own routers, replace 'any' with their addresses (see .docs/cli/examples/home-lockdown.json).",
+      "direction": "inbound",
+      "interface": "*physical",
+      "program": "@dhcp",
+      "protocol": "udp",
+      "localPort": 68,
+      "remotePort": 67,
+      "remote": "any"
+    }
+  ],
+
+  "firewall": { "builtinAllowRules": "disabled", "ruleGroup": "wfpu" },
+
+  "hosts": [
+    { "address": "160.79.104.10", "names": ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"] }
+  ]
+}

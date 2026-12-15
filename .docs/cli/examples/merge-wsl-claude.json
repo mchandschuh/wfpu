@@ -1,0 +1,27 @@
+{
+  "$schema": "../schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "description": "Use with --mode merge (then 'wsl --shutdown' or apply --restart-wsl). Lets Claude Code inside WSL reach the Anthropic API: Hyper-V firewall default-deny with host policy merge OFF, NAT networking without DNS tunnelling, and one Hyper-V allow rule. The rule applies to the whole WSL VM (every Linux process), not a single program. See .docs/cli/05-wsl.md.",
+  "programs": {
+    "wsl": { "vmCreatorId": "40E0AC32-46A5-438A-A0B2-2B479E8F2E90" }
+  },
+  "wsl": {
+    "vmCreatorId": "40E0AC32-46A5-438A-A0B2-2B479E8F2E90",
+    "hyperv": { "enabled": true, "inbound": "block", "outbound": "block", "allowHostPolicyMerge": false, "loopbackEnabled": true, "builtinAllowRules": "unmanaged" },
+    "wslconfig": { "networkingMode": "nat", "firewall": true, "dnsTunneling": false, "autoProxy": false }
+  },
+  "rules": [
+    {
+      "id": "claude-https-wsl",
+      "action": "allow",
+      "description": "Claude Code in WSL to the Anthropic API (Hyper-V rule + WFP egress permits on wifi)",
+      "direction": "outbound",
+      "interface": "wifi",
+      "program": "@wsl",
+      "protocol": "tcp",
+      "remote": "@anthropic-api",
+      "remotePort": 443,
+      "returnTraffic": true
+    }
+  ]
+}

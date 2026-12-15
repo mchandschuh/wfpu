@@ -1,0 +1,125 @@
+{
+  "$schema": "../schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "name": "home-lockdown",
+  "description": "Worked example: a laptop that is offline except claude.exe -> Anthropic API over Wi-Fi, on two known networks (a home router and a phone hotspot). Every value here is a placeholder: adapter alias, SSIDs, DHCP server addresses and paths must match your machine.",
+
+  "persistence": { "mode": "persistent", "bootTimeBlock": true },
+
+  "interfaces": {
+    "wifi": { "alias": "Wi-Fi" }
+  },
+
+  "addressSets": {
+    "anthropic-api":  ["160.79.104.10"],
+    "dhcp-broadcast": ["255.255.255.255"],
+    "dhcp-home":      ["192.168.1.1"],
+    "dhcp-phone":     ["192.168.43.1"]
+  },
+
+  "programs": {
+    "claude": { "path": "C:\\Program Files\\claude\\claude.exe" },
+    "dhcp":   { "path": "%SystemRoot%\\System32\\svchost.exe", "service": "Dhcp" }
+  },
+
+  "link": {
+    "wifi": { "default": "block", "allowEtherTypes": ["eapol", "arp", "ipv4"] }
+  },
+
+  "defaults": {
+    "wfp":      { "interfaces": ["wifi"], "inbound": "block", "outbound": "block", "layers": ["ip", "transport"] },
+    "firewall": { "profiles": ["domain", "private", "public"], "enabled": true, "inbound": "block", "outbound": "block" }
+  },
+
+  "rules": [
+    {
+      "id": "claude-https",
+      "action": "allow",
+      "description": "Claude Code to the Anthropic API",
+      "direction": "outbound",
+      "interface": "wifi",
+      "program": "@claude",
+      "protocol": "tcp",
+      "remote": "@anthropic-api",
+      "remotePort": 443,
+      "returnTraffic": true
+    },
+    {
+      "id": "dhcp-discover",
+      "action": "allow",
+      "description": "DHCP DISCOVER/REQUEST broadcast",
+      "direction": "outbound",
+      "interface": "wifi",
+      "program": "@dhcp",
+      "protocol": "udp",
+      "localPort": 68,
+      "remotePort": 67,
+      "remote": "@dhcp-broadcast",
+      "returnTraffic": false
+    },
+    {
+      "id": "dhcp-reply-home",
+      "action": "allow",
+      "description": "DHCP OFFER/ACK from the home router",
+      "direction": "inbound",
+      "interface": "wifi",
+      "program": "@dhcp",
+      "protocol": "udp",
+      "localPort": 68,
+      "remotePort": 67,
+      "remote": "@dhcp-home"
+    },
+    {
+      "id": "dhcp-reply-phone",
+      "action": "allow",
+      "description": "DHCP OFFER/ACK from the phone hotspot",
+      "direction": "inbound",
+      "interface": "wifi",
+      "program": "@dhcp",
+      "protocol": "udp",
+      "localPort": 68,
+      "remotePort": 67,
+      "remote": "@dhcp-phone"
+    }
+  ],
+
+  "firewall": { "builtinAllowRules": "disabled", "ruleGroup": "wfpu" },
+
+  "wsl": {
+    "vmCreatorId": "40E0AC32-46A5-438A-A0B2-2B479E8F2E90",
+    "hyperv": { "enabled": true, "inbound": "block", "outbound": "block", "allowHostPolicyMerge": true, "loopbackEnabled": true, "builtinAllowRules": "unmanaged" }
+  },
+
+  "wlan": {
+    "allow": ["HomeWiFi", "Phone Hotspot"],
+    "denyAllOthers": true
+  },
+
+  "hosts": [
+    { "address": "160.79.104.10", "names": ["api.anthropic.com", "platform.claude.com", "claude.ai", "claude.com"] }
+  ],
+
+  "host": {
+    "bindings": {
+      "wifi": { "disable": ["ms_lldp", "ms_lltdio", "ms_rspndr", "ms_server", "ms_msclient", "ms_netbt", "ms_netbios"] }
+    },
+    "registry": [
+      { "id": "ncsi-active-probing-off",    "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NlaSvc\\Parameters\\Internet", "name": "EnableActiveProbing",    "type": "dword",  "value": 0 },
+      { "id": "wcm-bad-state-tracking-off", "path": "HKLM:\\SOFTWARE\\Microsoft\\WcmSvc",                                   "name": "EnableBadStateTracking", "type": "dword",  "value": 0 },
+      { "id": "ps-transcription-on",        "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\Transcription", "name": "EnableTranscripting",    "type": "dword",  "value": 1 },
+      { "id": "ps-transcription-header",    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\Transcription", "name": "EnableInvocationHeader", "type": "dword",  "value": 1 },
+      { "id": "ps-transcription-dir",       "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\Transcription", "name": "OutputDirectory",        "type": "string", "value": "C:\\ProgramData\\Transcripts" }
+    ]
+  },
+
+  "audit": {
+    "subcategories": {
+      "Filtering Platform Connection":  "success,failure",
+      "Filtering Platform Packet Drop": "success,failure"
+    }
+  },
+
+  "capture": {
+    "bootTask": { "enabled": true, "components": "nics", "packetSize": 0, "fileSizeMB": 512, "directory": "C:\\Captures", "rotate": 1 }
+  }
+}

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- wfpu.exe: thin command-line front end over Wfpu.Core (text tables or JSON envelopes). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>wfpu</AssemblyName>
+    <RootNamespace>Wfpu.Cli</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" Version="2.0.10" />
+    <ProjectReference Include="..\Wfpu.Core\Wfpu.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wfpu.Tests" />
+  </ItemGroup>
+</Project>

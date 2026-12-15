@@ -1,0 +1,36 @@
+{
+  "$schema": "../schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "description": "Use with --mode merge. Pins Claude and home DHCP traffic to the home gateway's MAC (read yours with Get-NetNeighbor; the value below is a placeholder). MAC pinning is per interface: once wifi has a peer allowlist, IPv4/ARP frames on wifi are only exchanged with listed MACs (plus outbound broadcast). Traffic over the phone hotspot will be BLOCKED until its gateway MAC is added to 'trusted-gateways' (validate warns about dhcp-reply-phone). Rules replace as a whole, so they are restated in full.",
+  "macSets": {
+    "trusted-gateways": ["02-11-22-33-44-55"]
+  },
+  "rules": [
+    {
+      "id": "claude-https",
+      "action": "allow",
+      "description": "Claude Code to the Anthropic API, only via a trusted gateway",
+      "direction": "outbound",
+      "interface": "wifi",
+      "program": "@claude",
+      "protocol": "tcp",
+      "remote": "@anthropic-api",
+      "remotePort": 443,
+      "remoteMac": "@trusted-gateways",
+      "returnTraffic": true
+    },
+    {
+      "id": "dhcp-reply-home",
+      "action": "allow",
+      "description": "DHCP OFFER/ACK from the home router, only from its real MAC",
+      "direction": "inbound",
+      "interface": "wifi",
+      "program": "@dhcp",
+      "protocol": "udp",
+      "localPort": 68,
+      "remotePort": 67,
+      "remote": "@dhcp-home",
+      "remoteMac": "@trusted-gateways"
+    }
+  ]
+}
