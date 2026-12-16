@@ -182,6 +182,7 @@ public static class Program
         private void AddMonitorCommand(RootCommand root)
         {
             var length = new Option<string?>("--for") { Description = "How long: 30s, 5m, 1h (5s to 1h; default 60s, or 1h with --stream)" };
+            var reset = new Option<bool>("--reset-pktmon") { Description = "Stop any pktmon capture and remove ALL pktmon filters, then exit" };
             var stream = new Option<bool>("--stream") { Description = "Print packets to stdout as they arrive, until Ctrl+C; writes no files" };
             var output = new Option<string?>("--output", "-o") { Description = "pcapng file to write (default: %ProgramData%\\wfpu-captures\\capture-<time>.pcapng)" };
             var ip = new Option<string[]>("--ip") { Description = "Only this address or CIDR block; repeat for more", AllowMultipleArgumentsPerToken = true };
@@ -193,16 +194,27 @@ public static class Program
             var keep = new Option<bool>("--keep-etl") { Description = "Keep pktmon's .etl log next to the output" };
 
             var monitor = new Command("monitor", "Capture packets for a while with pktmon and convert to pcapng (needs elevation)");
-            foreach (var o in new Option[] { stream, length, output, ip, port, proto, full, all, keep }) monitor.Options.Add(o);
+            foreach (var o in new Option[] { reset, stream, length, output, ip, port, proto, full, all, keep }) monitor.Options.Add(o);
             monitor.SetAction(pr => Guard(pr, monitor, () =>
             {
                 var service = monitorService;
                 bool live = pr.GetValue(stream);
+                if (pr.GetValue(reset))
+                {
+                    if (live || pr.GetValue(output) is not null) throw new ArgumentException("--reset-pktmon captures nothing: use it on its own");
+                    return EmitMonitor(pr, monitor, service.Reset());
+                }
                 if (live && pr.GetValue(_json)) throw new ArgumentException("--stream prints pktmon's text and cannot be used with --json");
                 var request = new MonitorRequest(ParseDuration(pr.GetValue(length) ?? (live ? "1h" : "60s")), pr.GetValue(output), pr.GetValue(ip), pr.GetValue(port),
                     pr.GetValue(proto), pr.GetValue(full), pr.GetValue(all), pr.GetValue(keep));
                 using var cancel = new CancellationTokenSource();
                 ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; cancel.Cancel(); };
+                // Closing the window, logoff and shutdown end the process when the handler returns, so it
+                // waits for the cleanup. A hard kill cannot be caught: the watcher task covers that.
+                using var done = new ManualResetEventSlim();
+                void OnSignal(PosixSignalContext signal) { signal.Cancel = true; cancel.Cancel(); done.Wait(TimeSpan.FromSeconds(4.5)); }
+                using var onClose = PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnSignal);
+                using var onShutdown = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnSignal);
                 Console.CancelKeyPress += onCancel;
                 try
                 {
@@ -216,11 +228,14 @@ public static class Program
                     Action<string>? progress = pr.GetValue(_json) ? null : stdout.WriteLine;
                     return EmitMonitor(pr, monitor, service.Capture(request, cancel.Token, progress));
                 }
-                finally { Console.CancelKeyPress -= onCancel; }
+                finally { done.Set(); Console.CancelKeyPress -= onCancel; }
             }));
             var stop = new Command("stop", "Stop and convert a capture that 'wfpu monitor' did not finish (needs elevation)");
             stop.SetAction(pr => Guard(pr, stop, () => EmitMonitor(pr, stop, monitorService.Stop())));
             monitor.Subcommands.Add(stop);
+            var watch = new Command("watch", "Stop the capture if 'wfpu monitor' disappears (run by the wfpu-monitor-stop task)") { Hidden = true };
+            watch.SetAction(pr => Guard(pr, watch, () => EmitMonitor(pr, watch, monitorService.Watch())));
+            monitor.Subcommands.Add(watch);
             root.Subcommands.Add(monitor);
         }
 
@@ -338,8 +353,10 @@ public static class Program
 
             var deadman = new Option<bool>("--deadman") { Description = "Run by the dead-man task: act only if an apply is still unconfirmed past its deadline", Hidden = true };
             var revert = new Command("revert", "Go back to the state before the last apply (the previous config, or no wfpu objects) (needs elevation)");
+            var ifPending = new Option<bool>("--if-pending") { Description = "Act only if a --confirm-timeout apply is still unconfirmed; otherwise do nothing" };
             revert.Options.Add(deadman);
-            revert.SetAction(pr => Guard(pr, revert, () => Emit(pr, revert, applier.Revert(pr.GetValue(deadman)))));
+            revert.Options.Add(ifPending);
+            revert.SetAction(pr => Guard(pr, revert, () => Emit(pr, revert, applier.Revert(pr.GetValue(deadman), pr.GetValue(ifPending)))));
             root.Subcommands.Add(revert);
 
             var sure = new Option<bool>("--yes-i-am-sure") { Description = "Required: removing wfpu's filters can open the network", Required = true };

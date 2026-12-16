@@ -35,7 +35,11 @@ public sealed class MonitorTests : IDisposable
             if (Fail is not null && line.StartsWith(Fail, StringComparison.Ordinal)) return (1, "boom");
             if (args[0] == "status") return (0, Status);
             if (line == "filter list") return (0, FilterList);
-            if (args[0] == "start") File.WriteAllText(args[Array.IndexOf(args, "--file-name") + 1], "etl");
+            if (args[0] == "start")
+            {
+                File.WriteAllText(args[Array.IndexOf(args, "--file-name") + 1], "etl");
+                if (Fail == "stop") Status = "Running.";
+            }
             if (args[0] == "etl2pcap") File.WriteAllText(args[3], "pcapng");
             return (0, "");
         }
@@ -47,7 +51,7 @@ public sealed class MonitorTests : IDisposable
     private bool _elevated = true;
 
     private MonitorService Svc() => new(_pktmon, _task, new StateStore(Path.Combine(_dir, "state"), secure: false), Path.Combine(_dir, "captures"),
-        () => _elevated, () => new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), (_, _) => { }, binarySource: null);
+        () => _elevated, () => new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), (_, _) => { }, binarySource: null, (_, _) => false);
 
     private MonitorRequest Request() => new(TimeSpan.FromSeconds(30), Path.Combine(_dir, "out.pcapng"));
 
@@ -124,6 +128,31 @@ public sealed class MonitorTests : IDisposable
         Assert.Contains("filter remove", _pktmon.Calls);
         Assert.False(File.Exists(Path.Combine(_dir, "state", "monitor.json")));
         Assert.Throws<ArgumentException>(() => Svc().Stream(Request(), lines.Add, _ => { }));   // --output
+    }
+
+    [Fact]
+    public void RefusalsRecommendTheResetAndResetClearsEverything()
+    {
+        _pktmon.Status = "Running.";
+        Assert.Contains("--reset-pktmon", Svc().Capture(Request()).Data!.Message);
+
+        _pktmon.Status = "Packet Monitor is not running.";
+        _pktmon.Calls.Clear();
+        Assert.Equal("reset", Svc().Reset().Data!.Outcome);
+        Assert.Equal(["stop", "filter remove", "status"], _pktmon.Calls);
+    }
+
+    [Fact]
+    public void WatcherCleansUpWhenTheOwnerDisappears()
+    {
+        _pktmon.Fail = "stop";                       // leaves a session behind, as a killed process would
+        Svc().Capture(Request() with { Ports = [443] });
+        _pktmon.Fail = null;
+        _pktmon.Calls.Clear();
+        Assert.Equal("captured", Svc().Watch().Data!.Outcome);
+        Assert.Contains("stop", _pktmon.Calls);
+        Assert.Contains("filter remove", _pktmon.Calls);
+        Assert.Equal("nothing-to-do", Svc().Watch().Data!.Outcome);
     }
 
     [Fact]

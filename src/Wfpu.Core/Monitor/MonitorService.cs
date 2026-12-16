@@ -27,16 +27,35 @@ public sealed record MonitorView(string Outcome, string? Message, string? Output
 /// Timed packet capture with pktmon (.docs/research/packet-monitoring.md, phase 1).
 /// pktmon's session and filters are machine-wide, so a capture is only started when nothing is
 /// running and no filter exists, and it fails closed when pktmon's answer is not recognised.
-/// A SYSTEM task stops the capture if this process dies.
+/// A SYSTEM task watches this process and stops the capture if it dies, however it dies.
 /// </summary>
 public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler stopper, StateStore store, string captureDir,
-    Func<bool> elevated, Func<DateTimeOffset> now, Action<TimeSpan, CancellationToken> wait, string? binarySource)
+    Func<bool> elevated, Func<DateTimeOffset> now, Action<TimeSpan, CancellationToken> wait, string? binarySource,
+    Func<int, DateTimeOffset, bool>? ownerAlive = null)
 {
+    public const string ResetHint =
+        "To clear it, run 'wfpu monitor --reset-pktmon' (this stops any pktmon capture and removes all pktmon filters).";
+
     public const int MaxFilters = 32;
     public static readonly TimeSpan MinDuration = TimeSpan.FromSeconds(5), MaxDuration = TimeSpan.FromHours(1);
 
     /// <summary>What is running. A stream has no <c>Etl</c> or <c>Output</c>.</summary>
-    private sealed record Session(string Etl, string Output, int Filters, bool KeepEtl);
+    private sealed record Session(string Etl, string Output, int Filters, bool KeepEtl)
+    {
+        public int OwnerPid { get; init; }
+        public DateTimeOffset OwnerStarted { get; init; }
+        public DateTimeOffset Deadline { get; init; }
+    }
+
+    private static bool ProcessAlive(int pid, DateTimeOffset started)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited && Math.Abs((p.StartTime - started.LocalDateTime).TotalSeconds) < 2;    // not a reused pid
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
+    }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private string SessionPath => Path.Combine(store.Root, "monitor.json");
@@ -108,7 +127,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         catch (OperationCanceledException) { }
 
         int? failed = stream.Exited.IsCompleted && stream.Exited.Result != 0 ? stream.Exited.Result : null;
-        var stopped = Stop();
+        var stopped = Finish(session, stopFirst: true);
         if (failed is { } code) return Result("failed", ExitCodes.InternalError, $"pktmon ended with exit code {code}");
         return stopped.ExitCode == ExitCodes.Ok ? Result("streamed", ExitCodes.Ok, null, filters: filters.Count) : stopped;
     }
@@ -120,15 +139,15 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
 
         store.Secure();
         if (File.Exists(SessionPath))
-            return Result("refused", ExitCodes.Blocked, "an earlier wfpu capture was not finished; run 'wfpu monitor stop' first");
+            return Result("refused", ExitCodes.Blocked, $"an earlier wfpu capture was not finished; run 'wfpu monitor stop' first. {ResetHint}");
 
         var status = pktmon.Run("status");
         if (status.ExitCode != 0 || !NotRunning().IsMatch(status.Output))
-            return Result("refused", ExitCodes.Blocked, $"pktmon may already be capturing; wfpu will not replace it. 'pktmon status' said: {status.Output}");
+            return Result("refused", ExitCodes.Blocked, $"pktmon may already be capturing; wfpu will not replace it. {ResetHint} 'pktmon status' said: {status.Output}");
         var listed = pktmon.Run("filter", "list");
         if (listed.ExitCode != 0 || !NoFilters().IsMatch(listed.Output))
             return Result("refused", ExitCodes.Blocked,
-                $"pktmon filters already exist, and wfpu could only remove all of them. 'pktmon filter list' said: {listed.Output}");
+                $"pktmon filters already exist, and wfpu could only remove all of them. {ResetHint} 'pktmon filter list' said: {listed.Output}");
         return null;
     }
 
@@ -138,11 +157,14 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
     /// <summary>Records the session and arranges the stop before anything starts.</summary>
     private void Begin(Session session, TimeSpan duration, List<string[]> filters, Action start)
     {
+        using (var me = System.Diagnostics.Process.GetCurrentProcess())
+            session = session with { OwnerPid = me.Id, OwnerStarted = me.StartTime, Deadline = now() + duration + TimeSpan.FromMinutes(1) };
         File.WriteAllText(SessionPath, JsonSerializer.Serialize(session, Json));
         try
         {
             string exe = binarySource is null ? "wfpu.exe" : store.InstallBinaries(binarySource);
-            stopper.Schedule(exe, now() + duration + TimeSpan.FromMinutes(1), store.Root);
+            stopper.Schedule(exe, session.Deadline, store.Root);
+            stopper.RunNow();
             foreach (var f in filters) Require(["filter", "add", .. f]);
             start();
         }
@@ -166,8 +188,39 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         bool running = !NotRunning().IsMatch(status.Output);
         // A different log file in the status means someone else's capture: leave it alone.
         bool other = running && status.Output.Contains(".etl", StringComparison.OrdinalIgnoreCase)
-                     && (session.Etl.Length == 0 || !status.Output.Contains(Path.GetFileName(session.Etl), StringComparison.OrdinalIgnoreCase));
+                     && session.Etl.Length > 0 && !status.Output.Contains(Path.GetFileName(session.Etl), StringComparison.OrdinalIgnoreCase);
         return Finish(session with { Filters = other ? 0 : session.Filters }, stopFirst: running && !other);
+    }
+
+    /// <summary>What the watcher task runs: waits for the owning process to go, then cleans up after it.</summary>
+    public QueryResult<MonitorView> Watch()
+    {
+        if (!elevated()) return Result("refused", ExitCodes.NeedsElevation, "monitor watch needs an elevated prompt");
+        var alive = ownerAlive ?? ProcessAlive;
+        while (File.Exists(SessionPath))
+        {
+            Session? s;
+            try { s = JsonSerializer.Deserialize<Session>(File.ReadAllText(SessionPath)); }
+            catch (Exception e) when (e is IOException or JsonException) { s = null; }    // being written or removed
+            if (s is not null && (now() >= s.Deadline || !alive(s.OwnerPid, s.OwnerStarted))) return Stop();
+            wait(TimeSpan.FromSeconds(1), CancellationToken.None);
+        }
+        return Result("nothing-to-do", ExitCodes.Ok, "the capture ended normally");
+    }
+
+    /// <summary>Stops whatever pktmon is doing and removes all its filters, whoever set them up.</summary>
+    public QueryResult<MonitorView> Reset()
+    {
+        if (!elevated()) return Result("refused", ExitCodes.NeedsElevation, "monitor --reset-pktmon needs an elevated prompt");
+        store.Secure();
+        var stop = pktmon.Run("stop");       // fails harmlessly when nothing is running
+        var removed = pktmon.Run("filter", "remove");
+        var status = pktmon.Run("status");
+        if (removed.ExitCode != 0 || !NotRunning().IsMatch(status.Output))
+            return Result("failed", ExitCodes.InternalError,
+                $"pktmon was not fully reset. stop: {stop.Output} / filter remove: {removed.Output} / status: {status.Output}");
+        Forget();
+        return Result("reset", ExitCodes.Ok, "pktmon is stopped and has no filters");
     }
 
     private QueryResult<MonitorView> Finish(Session s, bool stopFirst)
@@ -175,8 +228,8 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         if (stopFirst)
         {
             var stop = pktmon.Run("stop");
-            if (stop.ExitCode != 0)
-                return Result("failed", ExitCodes.InternalError, $"'pktmon stop' failed: {stop.Output}. Run 'wfpu monitor stop' to retry.", etl: s.Etl);
+            if (stop.ExitCode != 0 && !NotRunning().IsMatch(pktmon.Run("status").Output))
+                return Result("failed", ExitCodes.InternalError, $"'pktmon stop' failed: {stop.Output}. Run 'wfpu monitor stop' to retry. {ResetHint}", etl: s.Etl);
         }
         if (s.Filters > 0) pktmon.Run("filter", "remove");
         Forget();

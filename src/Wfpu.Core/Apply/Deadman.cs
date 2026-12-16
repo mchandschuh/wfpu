@@ -13,6 +13,9 @@ public interface IDeadmanScheduler
 
     /// <summary>Deletes the task; no error when it does not exist.</summary>
     void Cancel();
+
+    /// <summary>Starts the registered task now, outside the caller's process tree. Throws on failure.</summary>
+    void RunNow() { }
 }
 
 /// <summary>
@@ -28,6 +31,7 @@ public sealed class SchtasksDeadman : IDeadmanScheduler
 
     private readonly string _name, _arguments, _description;
     private readonly bool _retry;
+    private string _timeLimit = "PT10M";
 
     public SchtasksDeadman() : this(TaskName, "revert --deadman", DeadmanDescription, retry: false) { }
 
@@ -40,14 +44,24 @@ public sealed class SchtasksDeadman : IDeadmanScheduler
     public static SchtasksDeadman ForExpiry() =>
         new(ExpiryTaskName, "expire", "wfpu: removes temporary allows (wfpu allow) once they are past their deadline.", retry: true);
 
-    /// <summary>The task that stops a packet capture whose <c>wfpu monitor</c> process did not.</summary>
+    /// <summary>
+    /// Watches a running <c>wfpu monitor</c> and stops its capture if that process disappears. Run by
+    /// Task Scheduler, it survives whatever kills the monitor and its children.
+    /// </summary>
     public static SchtasksDeadman ForMonitor() =>
-        new(@"\wfpu-monitor-stop", "monitor stop", "wfpu: stops a packet capture left running by 'wfpu monitor'.", retry: false);
+        new(@"\wfpu-monitor-stop", "monitor watch", "wfpu: stops a packet capture left running by 'wfpu monitor'.", retry: false)
+        { _timeLimit = "PT2H" };    // a capture lasts at most an hour
+
+    public void RunNow()
+    {
+        var (code, output) = Schtasks("/Run", "/TN", _name);
+        if (code != 0) throw new InvalidOperationException($"schtasks /Run failed ({code}): {output.Trim()}");
+    }
 
     public void Schedule(string exe, DateTimeOffset at, string workDir)
     {
         string xmlPath = Path.Combine(workDir, _name.TrimStart('\\') + ".xml");
-        File.WriteAllText(xmlPath, TaskXml(exe, at, _name, _arguments, _description, _retry), Encoding.Unicode);
+        File.WriteAllText(xmlPath, TaskXml(exe, at, _name, _arguments, _description, _retry, _timeLimit), Encoding.Unicode);
         try
         {
             var (code, output) = Schtasks("/Create", "/TN", _name, "/XML", xmlPath, "/F");
@@ -69,7 +83,7 @@ public sealed class SchtasksDeadman : IDeadmanScheduler
 
     /// <summary>Task Scheduler XML (schema 1.2). Local time without offset, as the UI writes it.</summary>
     public static string TaskXml(string exe, DateTimeOffset at, string name = TaskName, string arguments = "revert --deadman",
-        string description = DeadmanDescription, bool retry = false)
+        string description = DeadmanDescription, bool retry = false, string timeLimit = "PT10M")
     {
         string repeat = retry ? "<Repetition><Interval>PT5M</Interval></Repetition>" : "";
         string start = at.ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
@@ -103,7 +117,7 @@ public sealed class SchtasksDeadman : IDeadmanScheduler
                 <AllowStartOnDemand>true</AllowStartOnDemand>
                 <Enabled>true</Enabled>
                 <Hidden>false</Hidden>
-                <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+                <ExecutionTimeLimit>{timeLimit}</ExecutionTimeLimit>
                 <Priority>4</Priority>
               </Settings>
               <Actions Context="Author">

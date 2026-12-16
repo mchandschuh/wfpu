@@ -35,6 +35,7 @@ wfpu monitor --for 60s [-o|--output <file.pcapng>] [--ip <addr|cidr>] [--port <n
              [--full] [--all-components] [--keep-etl]        (--for defaults to 60s, 5s to 1h)
 wfpu monitor --stream      (pktmon real-time text on stdout; no files)
 wfpu monitor stop
+wfpu monitor --reset-pktmon
 ```
 
 1. Check elevation. **Refuse** if a capture is running or any `pktmon` filter exists: `filter remove`
@@ -46,8 +47,9 @@ wfpu monitor stop
 - Run `%SystemRoot%\System32\pktmon.exe` by full path.
 - Default output is `%ProgramData%\wfpu-captures`, limited to administrators and the user who captured. Captures hold
   addresses and, with `--full`, payloads.
-- If the process is killed, the capture keeps running. Register a scheduled stop at the deadline, as the
-  apply dead-man does; `monitor stop` covers the manual case.
+- A killed process cannot clean up (PowerShell can terminate a piped command on Ctrl+C). A SYSTEM task,
+  started with the capture and outside its process tree, watches the owner and stops the capture when it
+  goes. The same task has a deadline trigger for reboots. `monitor stop` and `--reset-pktmon` are manual.
 - `--json` returns the usual single envelope with the file paths.
 
 ## Phase 2: `wfpu monitor --live` (streaming metadata)

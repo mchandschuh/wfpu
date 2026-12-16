@@ -266,6 +266,32 @@ public sealed class ApplyTests : IDisposable
     }
 
     [Fact]
+    public void RevertIfPendingActsOnlyWhileAnApplyIsUnconfirmed()
+    {
+        // An apply without --confirm-timeout is left alone.
+        Svc().Apply(Req());
+        var r = Svc().Revert(ifPending: true);
+        Assert.Equal("nothing-to-do", r.Data!.Outcome);
+        Assert.Equal(ExitCodes.Ok, r.ExitCode);
+        Assert.Contains(_m.Wfp.Providers, p => p.Key == Ownership.ProviderKey);
+
+        // While one is pending it reverts, without waiting for the deadline.
+        Svc().Revert();
+        Svc().Apply(Req(timeout: 120));
+        Assert.Equal("reverted", Svc().Revert(ifPending: true).Data!.Outcome);
+        Assert.DoesNotContain(_m.Wfp.Providers, p => p.Key == Ownership.ProviderKey);
+        Assert.Null(Store.Pending());
+        Assert.Null(_deadman.Scheduled);
+
+        // After the dead-man task, or after confirm, there is nothing left to do.
+        Assert.Equal("nothing-to-do", Svc().Revert(ifPending: true).Data!.Outcome);
+        Svc().Apply(Req(timeout: 120));
+        Svc().Confirm();
+        Assert.Equal("nothing-to-do", Svc().Revert(ifPending: true).Data!.Outcome);
+        Assert.Contains(_m.Wfp.Providers, p => p.Key == Ownership.ProviderKey);
+    }
+
+    [Fact]
     public void RevertGoesBackToThePreviouslyAppliedConfig()
     {
         Svc().Apply(Req());

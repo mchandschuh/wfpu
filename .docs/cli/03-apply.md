@@ -176,7 +176,7 @@ would relax the baseline (`--allow-baseline-changes` isn't implemented).
 ```powershell
 wfpu apply <config.json> --mode merge|remove|replace [--scope wfp,link,firewall,hosts,hyperv] [--dry-run] [--yes] [--confirm-timeout <30-86400>]
 wfpu confirm
-wfpu revert
+wfpu revert [--if-pending]
 wfpu remove-all --yes-i-am-sure
 ```
 
@@ -208,7 +208,9 @@ All of them need an elevated prompt. What `apply` does:
 
 `revert` goes back to the pending apply's snapshot, or the most recent snapshot. It re-applies that
 config, or, if nothing was applied before, removes every wfpu WFP object. With `--deadman` (the
-task) it does nothing unless an apply is still pending past its deadline. `remove-all` restores
+task) it does nothing unless an apply is still pending past its deadline. With `--if-pending` it does
+nothing (`nothing-to-do`, exit 0) unless an apply is still awaiting confirmation, so it is safe to run
+when the timer may already have fired. `remove-all` restores
 the other scopes to their pre-wfpu state, removes every wfpu WFP object, cancels a pending dead-man, and snapshots first, so `revert` can undo it.
 
 **State directory security.** The SYSTEM task runs files from `%ProgramData%\wfpu`. wfpu therefore

@@ -72,7 +72,9 @@ dropped packets. Open them in Wireshark. Without `-o` they go to `%ProgramData%\
 - `monitor --stream` prints packets to stdout as they arrive instead, until Ctrl+C, and writes no files.
   It is `pktmon`'s own text, so it can be piped but not used with `--json`.
 - `--ip`, `--port` and `--proto` narrow the capture. Packets are cut to 128 bytes unless you pass `--full`.
-- Ctrl+C stops early. If the window is closed, a scheduled task stops the capture, or run `monitor stop`.
+- Ctrl+C stops early. If `wfpu` is killed or its window closed, a scheduled task notices and stops the capture.
+- `monitor --reset-pktmon` stops **any** `pktmon` capture and removes **all** its filters. Use it when
+  `monitor` refuses to start because something is left over.
 - It refuses to start if `pktmon` is already capturing or has filters, so it never replaces yours.
 - Captures contain addresses and, with `--full`, payloads. Don't share or commit them.
 
@@ -85,14 +87,14 @@ back. It works with any `apply`, and still happens if the machine reboots in bet
 ```powershell
 # web access for 10 minutes
 .\out\wfpu\wfpu.exe apply profiles\sets\outbound-http-and-https.json --mode merge --confirm-timeout 600
-.\out\wfpu\wfpu.exe revert     # only to close it early, before the timer fires
+.\out\wfpu\wfpu.exe revert --if-pending   # only to close it early; does nothing after the timer fires
 ```
 
 - **Don't run `confirm`** unless you want to keep the change.
 - **One at a time.** Until the change is reverted or confirmed, every other `apply` is refused, including
-  `--mode remove`. Use `revert` to close it early.
-- **After the timer fires, don't run `revert`.** With nothing pending it goes back to the most recent
-  snapshot, which may undo more than you meant.
+  `--mode remove`. Use `revert --if-pending` to close it early.
+- **Close it with `revert --if-pending`, not plain `revert`.** If the timer has already fired, plain
+  `revert` still goes back to the most recent snapshot, which may undo more than you meant.
 - **It only covers what the apply changes.** If the machine already matches, nothing is applied, no timer
   starts, and what was open stays open.
 

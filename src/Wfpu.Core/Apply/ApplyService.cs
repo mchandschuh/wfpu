@@ -384,14 +384,18 @@ public sealed partial class ApplyService
 
     /// <summary>
     /// Reverts the pending apply (or the most recent snapshot). With <paramref name="deadman"/> (the
-    /// scheduled task) it only acts when an apply is still pending and its deadline has passed.
+    /// scheduled task) it only acts when an apply is still pending and its deadline has passed. With
+    /// <paramref name="ifPending"/> it only acts when an apply is still pending, so a revert that arrives
+    /// after the timer fired (or after confirm) never falls back to the most recent snapshot.
     /// </summary>
-    public QueryResult<ApplyView> Revert(bool deadman = false)
+    public QueryResult<ApplyView> Revert(bool deadman = false, bool ifPending = false)
     {
         const string op = "revert";
         if (!_elevated()) return Result(op, "refused", ExitCodes.NeedsElevation, "revert needs an elevated prompt");
         _store.Secure();
         var pending = _store.Pending();
+        if (ifPending && pending is null)
+            return Result(op, "nothing-to-do", ExitCodes.Ok, "no apply is awaiting confirmation; nothing was reverted");
         if (deadman)
         {
             if (pending is null) return Result(op, "nothing-to-do", ExitCodes.Ok, "nothing pending (already confirmed)");
