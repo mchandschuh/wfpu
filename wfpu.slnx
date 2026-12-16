@@ -3,6 +3,9 @@
     <Project Path="src/Wfpu.Cli/Wfpu.Cli.csproj" />
     <Project Path="src/Wfpu.Core/Wfpu.Core.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Wfpu.BootProbe/Wfpu.BootProbe.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Wfpu.Tests/Wfpu.Tests.csproj" />
   </Folder>

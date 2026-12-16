@@ -17,5 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Wfpu.Tests" />
+    <!-- tools/Wfpu.BootProbe reuses the verified struct layouts and name tables. -->
+    <InternalsVisibleTo Include="wfpu-bootprobe" />
   </ItemGroup>
 </Project>

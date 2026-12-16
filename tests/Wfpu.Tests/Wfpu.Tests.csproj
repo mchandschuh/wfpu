@@ -13,5 +13,6 @@
     <Using Include="Xunit" />
     <ProjectReference Include="..\..\src\Wfpu.Core\Wfpu.Core.csproj" />
     <ProjectReference Include="..\..\src\Wfpu.Cli\Wfpu.Cli.csproj" />
+    <ProjectReference Include="..\..\tools\Wfpu.BootProbe\Wfpu.BootProbe.csproj" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Boot-readiness probe: asks BFE whether it WOULD accept the objects a persistent / boot-time
+    lockdown needs, by adding them inside a transaction that is ALWAYS aborted.
+
+    SAFETY: this assembly imports FwpmTransactionBegin0/Abort0 and the Add/GetByKey functions, but
+    NOT FwpmTransactionCommit0 or any Delete function (enforced by NativeSafetyTests). Every Add
+    goes through AbortOnlyTransaction, which only exists after Begin succeeded, so no Add can run
+    as an implicit single-call transaction. Closing the engine handle also aborts an open
+    transaction. Kept out of Wfpu.Core so the library stays read-only.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>wfpu-bootprobe</AssemblyName>
+    <RootNamespace>Wfpu.BootProbe</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Wfpu.Core\Wfpu.Core.csproj" />
+  </ItemGroup>
+</Project>

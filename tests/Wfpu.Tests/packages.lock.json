@@ -105,6 +105,12 @@
           "Wfpu.Core": "[0.1.0, )"
         }
       },
+      "wfpu-bootprobe": {
+        "type": "Project",
+        "dependencies": {
+          "Wfpu.Core": "[0.1.0, )"
+        }
+      },
       "wfpu.core": {
         "type": "Project"
       }

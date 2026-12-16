@@ -109,6 +109,23 @@ public class NativeSafetyTests
     [Fact]
     public void TheCliHasNoNativeImports() => Assert.Empty(Imports(typeof(Wfpu.Cli.Program).Assembly));
 
+    // The boot-readiness probe adds objects, but only inside a transaction it always aborts. It must
+    // not be able to commit, delete or change anything, so it has no such imports.
+    private static readonly Regex ProbeAllowed = new(
+        "^Fwpm(Transaction(Begin0|Abort0)|(Provider|SubLayer|Filter)(Add0|GetByKey0))$");
+
+    [Fact]
+    public void BootProbeCanOnlyAddInsideAnAbortedTransaction()
+    {
+        var imports = Assembly.Load("wfpu-bootprobe").GetTypes()
+            .SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            .Where(m => m.GetCustomAttribute<DllImportAttribute>() is not null || m.GetCustomAttribute<LibraryImportAttribute>() is not null)
+            .Select(m => m.Name)
+            .ToList();
+        Assert.Contains("FwpmTransactionAbort0", imports);
+        Assert.All(imports, name => Assert.Matches(ProbeAllowed, name));
+    }
+
     [Fact]
     public void HyperVScriptUsesOnlyGetCmdlets()
     {
