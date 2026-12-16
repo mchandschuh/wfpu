@@ -17,8 +17,9 @@
       "description": "Claude Code in WSL to the Anthropic API (Hyper-V rule + WFP egress permits)",
       "direction": "outbound",
       "interface": "*physical",
-      "program": "@wsl",
+      "program": "@wsl", // programs.wsl, above
       "protocol": "tcp",
+      // @anthropic-api is defined in the base: claude-only.json, addressSets
       "remote": "@anthropic-api",
       "remotePort": 443,
       "returnTraffic": true

@@ -39,7 +39,7 @@ public static partial class ConfigParser
         "localPort", "remoteMac", "icmp", "enforce", "returnTraffic", "allowBroad",
     ];
 
-    private static readonly JsonDocumentOptions DocOptions = new() { AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow, MaxDepth = 32 };
+    private static readonly JsonDocumentOptions DocOptions = new() { AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Skip, MaxDepth = 32 };
 
     public static ParsedConfig Load(string path, bool removeProfile)
     {

@@ -311,7 +311,7 @@ public class ConfigValidationTests
     [Theory]
     [InlineData("""{ "schemaVersion": 2 }""", "schema")]
     [InlineData("""{ "schemaVersion": 1, "programs": { "x": { "vmCreatorId": "40E0AC32-46A5-438A-A0B2-2B479E8F2E90", "path": "C:\\a.exe" } } }""", "schema")]
-    [InlineData("{ \"schemaVersion\": 1, \"rules\": [] // comment\n }", "schema")]
+    [InlineData("""{ "schemaVersion": 1, "rules": [], }""", "schema")]
     [InlineData("""{ "schemaVersion": 1, "addressSets": { "a": ["1.1.1.1"], "a": ["2.2.2.2"] } }""", "duplicate")]
     [InlineData("""{ "schemaVersion": 1, "addressSets": { "Bad_Name": ["1.1.1.1"] } }""", "schema")]
     [InlineData("""{ "schemaVersion": 1, "addressSets": { "a": [] } }""", "schema")]
