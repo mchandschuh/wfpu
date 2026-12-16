@@ -84,7 +84,7 @@ wfpu apply profiles\sets\github.json --mode remove --confirm-timeout 120
 | [anthropic-connectors.json](sets/anthropic-connectors.json) | Claude Code to the MCP connector proxy | `claude-only` |
 | [anthropic-connectors-wsl.json](sets/anthropic-connectors-wsl.json) | The same from WSL | `claude-wsl`, `anthropic-connectors` |
 | [outbound-http-and-https.json](sets/outbound-http-and-https.json) | Any program to the web, plus DNS | a base |
-| [outbound-http-and-https-website.json](sets/outbound-http-and-https-website.json) | Template: listed sites only | a base |
+| [websites.json](sets/websites.json) | Template: [your website allow list](#website-allow-list) | a base |
 | [dns-lookup.json](sets/dns-lookup.json) | `nslookup` to 1.1.1.1 | a base |
 | [dhcp-private.json](sets/dhcp-private.json) | DHCP from a private-address server | a base |
 | [dhcp-any.json](sets/dhcp-any.json) | DHCP from any server | a base |
@@ -100,6 +100,23 @@ wfpu apply profiles\sets\dns-lookup.json --mode merge --confirm-timeout 120
 nslookup example.com 1.1.1.1
 wfpu revert      # within the 120 seconds; otherwise it reverts by itself
 ```
+
+### Website allow list
+
+Copy [sets/websites.json](sets/websites.json) (for example to `my-websites.json`) and put your sites in it.
+Rules match addresses, not names, so look each one up while DNS is briefly open (elevated):
+
+```powershell
+wfpu apply profiles\sets\dns-lookup.json --mode merge --confirm-timeout 120
+nslookup your-site.example 1.1.1.1
+wfpu revert                                   # within the 120 seconds
+wfpu apply my-websites.json --mode merge --confirm-timeout 300
+wfpu confirm                                  # once the sites load
+```
+
+To change the list later, apply the file with `--mode remove` first, edit it, then merge it again:
+merging only adds. A site that redirects (to `www.`, say) needs both names, and addresses can change
+over time.
 
 So that a set can be removed with its own file:
 

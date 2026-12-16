@@ -261,7 +261,7 @@ public class ConfigValidationTests
     [InlineData("github")]
     [InlineData("github-wsl", "github")]
     [InlineData("outbound-http-and-https")]
-    [InlineData("outbound-http-and-https-website")]
+    [InlineData("websites")]
     public void RuleSetsAreValid(string set, string? needs = null)
     {
         string json = ConfigJson.Merge(File.ReadAllText(Fx.Profile("claude-only.json")), File.ReadAllText(Fx.Profile("claude-wsl.json")));

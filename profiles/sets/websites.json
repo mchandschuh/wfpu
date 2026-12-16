@@ -1,0 +1,23 @@
+// Your website allow list: any program may reach the listed sites over HTTP and HTTPS.
+// Starts with google.com and github.com. Addresses change over time; look yours up before applying.
+//
+// Each site is one line under "rules" and one line under "hosts", with the same address in both.
+//   Add a site:    copy both lines, then change the id, name and address.
+//   Drop a site:   delete (or //) both lines. No comma after the last line of a list.
+//   Get addresses: see "Website allow list" in profiles/README.md.
+// If this file is already applied, run "wfpu apply" on it with --mode remove BEFORE editing it.
+// github.json also pins github.com: removing either file removes that pin.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "rules": [
+    { "id": "websites-google-com", "action": "allow", "direction": "outbound", "interface": "*", "protocol": "tcp", "remote": "172.253.124.101", "remotePort": [80, 443] },
+    { "id": "websites-www-google-com", "action": "allow", "direction": "outbound", "interface": "*", "protocol": "tcp", "remote": "142.251.153.119", "remotePort": [80, 443] },
+    { "id": "websites-github-com", "action": "allow", "direction": "outbound", "interface": "*", "protocol": "tcp", "remote": "140.82.114.4", "remotePort": [80, 443] }
+  ],
+  "hosts": [
+    { "address": "172.253.124.101", "names": ["google.com"] },
+    { "address": "142.251.153.119", "names": ["www.google.com"] },
+    { "address": "140.82.114.4", "names": ["github.com"] }
+  ]
+}
