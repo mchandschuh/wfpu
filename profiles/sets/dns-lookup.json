@@ -1,0 +1,10 @@
+// Temporary: nslookup.exe may query 1.1.1.1, to look up addresses for a set. Merge, look up, remove.
+// Self-contained.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "rules": [
+    { "id": "dns-lookup-nslookup", "action": "allow", "direction": "outbound", "interface": "*", "program": "%SystemRoot%\\System32\\nslookup.exe",
+      "protocol": "udp", "remote": "1.1.1.1", "remotePort": 53 }
+  ]
+}

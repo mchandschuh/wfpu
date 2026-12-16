@@ -1,0 +1,36 @@
+// GitHub for git (HTTPS and SSH) and Chrome. Self-contained.
+// Check the program paths. The Git path is for ARM64; on x64, change clangarm64 to mingw64.
+// Addresses are pinned and GitHub rotates them: refresh with dns-lookup.json if a site stops connecting.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "addressSets": {
+    "github": [
+      "140.82.112.6", "140.82.114.4",
+      "185.199.108.133", "185.199.108.215", "185.199.109.133", "185.199.109.215",
+      "185.199.110.133", "185.199.110.215", "185.199.111.133", "185.199.111.215"
+    ]
+  },
+  "programs": {
+    "github-git-https": { "path": "C:\\Program Files\\Git\\clangarm64\\libexec\\git-core\\git-remote-https.exe" },
+    "github-git-ssh":   { "path": "C:\\Program Files\\Git\\usr\\bin\\ssh.exe" },
+    "github-openssh":   { "path": "%SystemRoot%\\System32\\OpenSSH\\ssh.exe" },
+    "github-chrome":    { "path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" }
+  },
+  "rules": [
+    { "id": "github-git-https", "action": "allow", "direction": "outbound", "interface": "*", "program": "@github-git-https",
+      "protocol": "tcp", "remote": "@github", "remotePort": 443 },
+    { "id": "github-git-ssh", "action": "allow", "direction": "outbound", "interface": "*", "program": "@github-git-ssh",
+      "protocol": "tcp", "remote": "@github", "remotePort": 22 },
+    { "id": "github-openssh", "action": "allow", "direction": "outbound", "interface": "*", "program": "@github-openssh",
+      "protocol": "tcp", "remote": "@github", "remotePort": 22 },
+    { "id": "github-chrome", "action": "allow", "direction": "outbound", "interface": "*", "program": "@github-chrome",
+      "protocol": "tcp", "remote": "@github", "remotePort": 443 }
+  ],
+  "hosts": [
+    { "address": "140.82.114.4", "names": ["github.com"] },
+    { "address": "140.82.112.6", "names": ["api.github.com"] },
+    { "address": "185.199.110.215", "names": ["github.githubassets.com"] },
+    { "address": "185.199.110.133", "names": ["avatars.githubusercontent.com"] }
+  ]
+}

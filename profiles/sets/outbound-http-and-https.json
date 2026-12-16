@@ -1,0 +1,16 @@
+// Any program to any address: TCP 80/443, UDP 443 (HTTP/3) and DNS. Self-contained.
+// This opens the machine to the web. Remove it when done.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "rules": [
+    { "id": "outbound-http-and-https-web", "action": "allow", "direction": "outbound", "interface": "*",
+      "protocol": "tcp", "remote": "any", "remotePort": [80, 443] },
+    { "id": "outbound-http-and-https-quic", "action": "allow", "direction": "outbound", "interface": "*",
+      "protocol": "udp", "remote": "any", "remotePort": 443 },
+    { "id": "outbound-http-and-https-dns-udp", "action": "allow", "direction": "outbound", "interface": "*",
+      "protocol": "udp", "remote": "any", "remotePort": 53 },
+    { "id": "outbound-http-and-https-dns-tcp", "action": "allow", "direction": "outbound", "interface": "*",
+      "protocol": "tcp", "remote": "any", "remotePort": 53 }
+  ]
+}

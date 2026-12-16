@@ -29,6 +29,11 @@ internal static class Fx
         @"C:\Program Files\claude\claude.exe",
         Environment.ExpandEnvironmentVariables(@"%USERPROFILE%\.local\bin\claude.exe"),
         Environment.ExpandEnvironmentVariables(@"%SystemRoot%\System32\svchost.exe"),
+        Environment.ExpandEnvironmentVariables(@"%SystemRoot%\System32\nslookup.exe"),
+        Environment.ExpandEnvironmentVariables(@"%SystemRoot%\System32\OpenSSH\ssh.exe"),
+        @"C:\Program Files\Git\clangarm64\libexec\git-core\git-remote-https.exe",
+        @"C:\Program Files\Git\usr\bin\ssh.exe",
+        @"C:\Program Files\Google\Chrome\Application\chrome.exe",
     ];
 
     public const string WifiGuid = "{0a1b2c3d-0000-4000-8000-00000000f1f1}";
@@ -244,6 +249,39 @@ public class ConfigValidationTests
             baseFile is null ? null : Fx.Profile(baseFile)));
         Assert.True(r.Data!.Valid, string.Join("\n", r.Data.Diagnostics));
         Assert.DoesNotContain(r.Data.Diagnostics, d => d.Severity == DiagnosticSeverity.Warning);
+    }
+
+    /// <summary>Every shipped set merges onto the base it documents, without warnings, and removes cleanly.</summary>
+    [Theory]
+    [InlineData("anthropic-connectors")]
+    [InlineData("anthropic-connectors-wsl", "anthropic-connectors")]
+    [InlineData("dhcp-any")]
+    [InlineData("dhcp-private")]
+    [InlineData("dns-lookup")]
+    [InlineData("github")]
+    [InlineData("github-wsl", "github")]
+    [InlineData("outbound-http-and-https")]
+    [InlineData("outbound-http-and-https-website")]
+    public void RuleSetsAreValid(string set, string? needs = null)
+    {
+        string json = ConfigJson.Merge(File.ReadAllText(Fx.Profile("claude-only.json")), File.ReadAllText(Fx.Profile("claude-wsl.json")));
+        if (needs is not null) json = ConfigJson.Merge(json, File.ReadAllText(Fx.Profile($"sets/{needs}.json")));
+        string basePath = Path.Combine(Path.GetTempPath(), $"wfpu-set-base-{Guid.NewGuid():N}.json");
+        File.WriteAllText(basePath, json);
+        try
+        {
+            var svc = new ConfigService(new FakeEnv(), new FixtureLiveSource());
+            foreach (var mode in new[] { PlanMode.Merge, PlanMode.Remove })
+            {
+                // Remove is checked against a base that has the set applied.
+                if (mode == PlanMode.Remove) File.WriteAllText(basePath, ConfigJson.Merge(json, File.ReadAllText(Fx.Profile($"sets/{set}.json"))));
+                var r = svc.Validate(new ValidateRequest(Fx.Profile($"sets/{set}.json"), mode, basePath));
+                Assert.True(r.Data!.Valid, string.Join("\n", r.Data.Diagnostics));
+                // Pinning DHCP servers is what dhcp-private is for.
+                Assert.DoesNotContain(r.Data.Diagnostics, d => d.Severity == DiagnosticSeverity.Warning && !(set == "dhcp-private" && d.Code == "dhcp-pinned"));
+            }
+        }
+        finally { File.Delete(basePath); }
     }
 
     [Fact]

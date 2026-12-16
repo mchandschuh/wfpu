@@ -1,0 +1,10 @@
+// Anthropic's MCP connector proxy from WSL (every Linux process).
+// Needs: claude-wsl.json (programs.wsl) and anthropic-connectors.json. Remove this before removing either.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "rules": [
+    { "id": "anthropic-connectors-wsl", "action": "allow", "direction": "outbound", "interface": "*", "program": "@wsl",
+      "protocol": "tcp", "remote": "@anthropic-connectors", "remotePort": 443 }
+  ]
+}

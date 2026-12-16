@@ -1,0 +1,21 @@
+// DHCP with a server on ANY address. Prefer dhcp-private.json; use this if a network hands out a non-private server.
+// Self-contained. For a base that blocks DHCP (block-all.json) or pins DHCP servers; claude-only.json already allows any server.
+// Merge with --confirm-timeout; leave it unconfirmed so it reverts, or run "wfpu confirm" to keep it.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "addressSets": {
+    "dhcp-any-broadcast": ["255.255.255.255"]
+  },
+  "programs": {
+    "dhcp-any-client": { "path": "%SystemRoot%\\System32\\svchost.exe", "service": "Dhcp" }
+  },
+  "rules": [
+    { "id": "dhcp-any-discover", "action": "allow", "direction": "outbound", "interface": "*", "program": "@dhcp-any-client",
+      "protocol": "udp", "localPort": 68, "remotePort": 67, "remote": "@dhcp-any-broadcast", "returnTraffic": false },
+    { "id": "dhcp-any-renew", "action": "allow", "direction": "outbound", "interface": "*", "program": "@dhcp-any-client",
+      "protocol": "udp", "localPort": 68, "remotePort": 67, "remote": "any", "returnTraffic": false },
+    { "id": "dhcp-any-reply", "action": "allow", "direction": "inbound", "interface": "*", "program": "@dhcp-any-client",
+      "protocol": "udp", "localPort": 68, "remotePort": 67, "remote": "any" }
+  ]
+}

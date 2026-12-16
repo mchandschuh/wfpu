@@ -1,0 +1,18 @@
+// Template: any program to the listed sites only, HTTP and HTTPS. Self-contained.
+// 192.0.2.x are PLACEHOLDERS (they reach nothing). Each real address goes in addressSets AND hosts.
+// Remove it before editing it, then merge again, or old hosts pins stay behind.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "addressSets": {
+    "website": ["192.0.2.1", "192.0.2.2"]
+  },
+  "rules": [
+    { "id": "website-web", "action": "allow", "direction": "outbound", "interface": "*",
+      "protocol": "tcp", "remote": "@website", "remotePort": [80, 443] }
+  ],
+  "hosts": [
+    { "address": "192.0.2.1", "names": ["example.com"] },
+    { "address": "192.0.2.2", "names": ["www.example.com"] }
+  ]
+}

@@ -6,8 +6,8 @@ Copy one, edit it for your machine, then:
 ```powershell
 wfpu validate my.json                 # schema + semantic checks against this machine
 wfpu plan my.json --mode replace      # exactly what apply would create, change or delete
-wfpu apply my.json --mode replace     # (not in the current read-only build)
-wfpu test my.json                     # later: 0 = in sync, 3 = drift
+wfpu apply my.json --mode replace --confirm-timeout 300   # then: wfpu confirm
+wfpu test my.json                     # 0 = in sync, 3 = drift
 ```
 
 | Profile | What it does |
@@ -66,3 +66,38 @@ there too.
 Features that need other hosts won't work under `claude-only`: browser sign-in pages, MCP servers
 reached through Anthropic's proxy, plugin marketplaces, web fetch/search from your machine. Sign in
 with an API key or sign in before applying, and add explicit rules for anything else you need.
+
+## Rule sets
+
+Apply one complete base profile with `--mode replace`, then add and drop use cases on top of it. The
+same file does both:
+
+```powershell
+wfpu apply profiles\sets\github.json --mode merge  --confirm-timeout 120
+wfpu apply profiles\sets\github.json --mode remove --confirm-timeout 120
+```
+
+| Set | What it opens | Needs first |
+|---|---|---|
+| [github.json](sets/github.json) | git (HTTPS, SSH) and Chrome to GitHub | a base |
+| [github-wsl.json](sets/github-wsl.json) | GitHub from WSL | `claude-wsl`, `github` |
+| [anthropic-connectors.json](sets/anthropic-connectors.json) | Claude Code to the MCP connector proxy | `claude-only` |
+| [anthropic-connectors-wsl.json](sets/anthropic-connectors-wsl.json) | The same from WSL | `claude-wsl`, `anthropic-connectors` |
+| [outbound-http-and-https.json](sets/outbound-http-and-https.json) | Any program to the web, plus DNS | a base |
+| [outbound-http-and-https-website.json](sets/outbound-http-and-https-website.json) | Template: listed sites only | a base |
+| [dns-lookup.json](sets/dns-lookup.json) | `nslookup` to 1.1.1.1 | a base |
+| [dhcp-private.json](sets/dhcp-private.json) | DHCP from a private-address server | a base |
+| [dhcp-any.json](sets/dhcp-any.json) | DHCP from any server | a base |
+
+Pinned addresses (GitHub, Anthropic) change over time. Check program paths before applying.
+
+So that a set can be removed with its own file:
+
+- Include only `rules`, `addressSets`, `hosts`, and `programs` that no other file uses. Shared
+  definitions (`interfaces`, shared `programs`, `defaults`, `link`) belong in the base: removing a set deletes every item it names.
+- Prefix rule ids, address set and program names with the set's name (`github-https`).
+- Don't pin the same host name in two sets: removing either one removes the pin.
+- Leave out `name` and `description` at the top level if you don't want them to rename the policy.
+
+`apply` changes the wfp, link, firewall, hosts and hyperv scopes. `.wslconfig`, WLAN filters and
+adapter settings are recorded but not applied yet.

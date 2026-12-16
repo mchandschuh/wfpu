@@ -1,0 +1,10 @@
+// GitHub from WSL (every Linux process).
+// Needs: claude-wsl.json (programs.wsl) and github.json (@github). Remove this before removing either.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "rules": [
+    { "id": "github-wsl", "action": "allow", "direction": "outbound", "interface": "*", "program": "@wsl",
+      "protocol": "tcp", "remote": "@github", "remotePort": [22, 443] }
+  ]
+}

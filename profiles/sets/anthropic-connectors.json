@@ -1,0 +1,16 @@
+// Claude Code to Anthropic's MCP connector proxy.
+// Needs: claude-only.json (programs.claude).
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "addressSets": {
+    "anthropic-connectors": ["160.79.104.10"]
+  },
+  "rules": [
+    { "id": "anthropic-connectors-claude", "action": "allow", "direction": "outbound", "interface": "*", "program": "@claude",
+      "protocol": "tcp", "remote": "@anthropic-connectors", "remotePort": 443 }
+  ],
+  "hosts": [
+    { "address": "160.79.104.10", "names": ["mcp-proxy.anthropic.com"] }
+  ]
+}

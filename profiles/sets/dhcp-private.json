@@ -1,0 +1,22 @@
+// DHCP with a server on any private address (routers and phone hotspots, which rotate theirs).
+// Self-contained. For a base that blocks DHCP (block-all.json) or pins DHCP servers; claude-only.json already allows any server.
+// Merge with --confirm-timeout; leave it unconfirmed so it reverts, or run "wfpu confirm" to keep it.
+{
+  "$schema": "../../.docs/cli/schema/wfpu.schema.json",
+  "schemaVersion": 1,
+  "addressSets": {
+    "dhcp-private": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+    "dhcp-private-broadcast": ["255.255.255.255"]
+  },
+  "programs": {
+    "dhcp-private-client": { "path": "%SystemRoot%\\System32\\svchost.exe", "service": "Dhcp" }
+  },
+  "rules": [
+    { "id": "dhcp-private-discover", "action": "allow", "direction": "outbound", "interface": "*", "program": "@dhcp-private-client",
+      "protocol": "udp", "localPort": 68, "remotePort": 67, "remote": "@dhcp-private-broadcast", "returnTraffic": false },
+    { "id": "dhcp-private-renew", "action": "allow", "direction": "outbound", "interface": "*", "program": "@dhcp-private-client",
+      "protocol": "udp", "localPort": 68, "remotePort": 67, "remote": "@dhcp-private", "returnTraffic": false },
+    { "id": "dhcp-private-reply", "action": "allow", "direction": "inbound", "interface": "*", "program": "@dhcp-private-client",
+      "protocol": "udp", "localPort": 68, "remotePort": 67, "remote": "@dhcp-private" }
+  ]
+}
