@@ -1,0 +1,176 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+
+namespace Wfpu.Apply;
+
+/// <summary>An apply waiting for <c>wfpu confirm</c>; the dead-man task reverts to <c>Snapshot</c> at <c>Deadline</c>.</summary>
+public sealed record PendingConfirm(string Snapshot, DateTimeOffset Deadline, string Sha256, string Exe);
+
+/// <summary>What was applied before an apply: the config to go back to, or none (remove wfpu's objects).</summary>
+public sealed record SnapshotInfo(string Path, string? ConfigJson, string? Mode, string? AppliedAt);
+
+/// <summary>
+/// wfpu's machine state directory, <c>%ProgramData%\wfpu</c>: <c>ledger.json</c> (fallback copy of the
+/// applied-state record), <c>snapshots\&lt;stamp&gt;\</c> (what to revert to), <c>pending.json</c> (an
+/// apply awaiting confirm) and <c>bin\</c> (the wfpu copy the SYSTEM dead-man task runs).
+/// <para>The dead-man task runs as SYSTEM and acts on files here, so the directory is locked down:
+/// SYSTEM and Administrators full control, Users read, inheritance from ProgramData removed, and
+/// every existing entry must be owned by SYSTEM or Administrators (otherwise a non-admin could have
+/// planted a snapshot or a binary before wfpu first ran).</para>
+/// </summary>
+public sealed class StateStore(string root, bool secure = true)
+{
+    public static string DefaultRoot =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "wfpu");
+
+    public string Root { get; } = root;
+    public string LedgerPath => Path.Combine(Root, "ledger.json");
+    private string PendingPath => Path.Combine(Root, "pending.json");
+    private string SnapshotsDir => Path.Combine(Root, "snapshots");
+    public string BinDir => Path.Combine(Root, "bin");
+
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    /// <summary>Creates the directory with its ACL, and checks nothing in it is owned by a non-admin.</summary>
+    public void Secure()
+    {
+        var di = Directory.CreateDirectory(Root);
+        if (!secure) return;
+
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+        var sec = new DirectorySecurity();
+        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        sec.SetOwner(admins);
+        sec.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+        di.SetAccessControl(sec);
+
+        foreach (var path in Directory.EnumerateFileSystemEntries(Root, "*", SearchOption.AllDirectories))
+        {
+            var owner = (File.GetAttributes(path).HasFlag(FileAttributes.Directory)
+                    ? (FileSystemSecurity)new DirectoryInfo(path).GetAccessControl()
+                    : new FileInfo(path).GetAccessControl())
+                .GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (owner != system && owner != admins)
+                throw new UnauthorizedAccessException(
+                    $"{path} is owned by {owner?.Value ?? "?"}, not SYSTEM or Administrators. wfpu will not use a state directory a non-admin could have written to. Inspect and delete it.");
+        }
+    }
+
+    // ------------------------------------------------------------------ ledger.json
+
+    public void WriteLedger(byte[] record) => AtomicWrite(LedgerPath, record);
+
+    /// <summary>Renames ledger.json out of the way (after remove-all) so it no longer claims anything is applied.</summary>
+    public void ArchiveLedger(DateTimeOffset now)
+    {
+        if (File.Exists(LedgerPath)) File.Move(LedgerPath, Path.Combine(Root, $"ledger.removed-{now:yyyyMMdd-HHmmss}.json"), overwrite: true);
+    }
+
+    // ------------------------------------------------------------------ non-WFP scopes
+
+    private static void WriteStates(string path, IReadOnlyDictionary<string, string> states) =>
+        AtomicWrite(path, JsonSerializer.SerializeToUtf8Bytes(states, Json));
+
+    private static Dictionary<string, string> ReadStates(string path) =>
+        File.Exists(path) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path))! : [];
+
+    private string BaselinePath => Path.Combine(Root, "baseline.json");
+
+    /// <summary>Saves what each scope about to change looked like, next to the snapshot.</summary>
+    public void SaveScopes(string snapshotDir, IReadOnlyDictionary<string, string> states) =>
+        WriteStates(Path.Combine(snapshotDir, "scopes.json"), states);
+
+    public IReadOnlyDictionary<string, string> ReadScopes(string snapshotDir) => ReadStates(Path.Combine(snapshotDir, "scopes.json"));
+
+    /// <summary>The state before wfpu first changed each scope; remove-all goes back to it.</summary>
+    public IReadOnlyDictionary<string, string> Baseline() => ReadStates(BaselinePath);
+
+    public void AddToBaseline(IReadOnlyDictionary<string, string> states)
+    {
+        var all = ReadStates(BaselinePath);
+        foreach (var (k, v) in states) all.TryAdd(k, v);
+        WriteStates(BaselinePath, all);
+    }
+
+    public void ClearBaseline()
+    {
+        if (File.Exists(BaselinePath)) File.Delete(BaselinePath);
+    }
+
+    // ------------------------------------------------------------------ snapshots
+
+    /// <summary>Saves what to revert to. <paramref name="configJson"/> null = nothing was applied before.</summary>
+    public string SaveSnapshot(DateTimeOffset now, string? configJson, string? mode, string? appliedAt)
+    {
+        string dir = Path.Combine(SnapshotsDir, now.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(dir);
+        if (configJson is not null) AtomicWrite(Path.Combine(dir, "previous-config.json"), Encoding.UTF8.GetBytes(configJson));
+        var info = new { previous = configJson is null ? "none" : "previous-config.json", mode, appliedAt, savedAt = now };
+        AtomicWrite(Path.Combine(dir, "snapshot.json"), JsonSerializer.SerializeToUtf8Bytes(info, Json));
+        return dir;
+    }
+
+    public SnapshotInfo ReadSnapshot(string dir)
+    {
+        if (!Path.GetFullPath(dir).StartsWith(Path.GetFullPath(SnapshotsDir) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException($"{dir} is not under {SnapshotsDir}");
+        string meta = Path.Combine(dir, "snapshot.json");
+        if (!File.Exists(meta)) throw new FileNotFoundException($"snapshot {dir} has no snapshot.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(meta));
+        string? Str(string n) => doc.RootElement.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        string cfg = Path.Combine(dir, "previous-config.json");
+        return new SnapshotInfo(dir, Str("previous") == "none" ? null : File.ReadAllText(cfg), Str("mode"), Str("appliedAt"));
+    }
+
+    public string? LatestSnapshot() =>
+        Directory.Exists(SnapshotsDir) ? Directory.GetDirectories(SnapshotsDir).OrderDescending(StringComparer.Ordinal).FirstOrDefault() : null;
+
+    // ------------------------------------------------------------------ pending confirm
+
+    public PendingConfirm? Pending() =>
+        File.Exists(PendingPath) ? JsonSerializer.Deserialize<PendingConfirm>(File.ReadAllText(PendingPath), Json) : null;
+
+    public void WritePending(PendingConfirm p) => AtomicWrite(PendingPath, JsonSerializer.SerializeToUtf8Bytes(p, Json));
+
+    public void ClearPending()
+    {
+        if (File.Exists(PendingPath)) File.Delete(PendingPath);
+    }
+
+    // ------------------------------------------------------------------ binaries for the dead-man task
+
+    /// <summary>
+    /// Copies the running wfpu (all files next to it) to <c>bin\</c>, so the SYSTEM task never runs a
+    /// binary from a user-writable folder. Returns the path of the copied wfpu.exe.
+    /// </summary>
+    public string InstallBinaries(string sourceDir)
+    {
+        string src = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar);
+        string dst = Path.GetFullPath(BinDir);
+        if (!string.Equals(src, dst, StringComparison.OrdinalIgnoreCase))
+        {
+            if (Directory.Exists(dst)) Directory.Delete(dst, recursive: true);
+            Directory.CreateDirectory(dst);
+            foreach (var f in Directory.GetFiles(src))
+                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)));
+        }
+        string exe = Path.Combine(dst, "wfpu.exe");
+        if (!File.Exists(exe)) throw new FileNotFoundException($"wfpu.exe not found in {sourceDir}");
+        return exe;
+    }
+
+    private static void AtomicWrite(string path, byte[] bytes)
+    {
+        string tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, bytes);
+        File.Move(tmp, path, overwrite: true);
+    }
+}

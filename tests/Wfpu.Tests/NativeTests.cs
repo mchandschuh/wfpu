@@ -76,17 +76,38 @@ public class NativeSafetyTests
         "|Wlan(OpenHandle|CloseHandle|FreeMemory|EnumInterfaces|QueryInterface|GetFilterList|GetProfileList)" +
         "|AuditQuerySystemPolicy|AuditFree)$");
 
+    private static List<(Type Type, string Name)> Imports(Assembly asm) => asm.GetTypes()
+        .SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        .Where(m => m.GetCustomAttribute<DllImportAttribute>() is not null || m.GetCustomAttribute<LibraryImportAttribute>() is not null)
+        .Select(m => (m.DeclaringType!, m.Name))
+        .ToList();
+
     [Fact]
-    public void OnlyReadOnlyNativeImports()
+    public void EverythingOutsideFwpmWriteIsReadOnly()
     {
-        var imports = typeof(Fwpm).Assembly.GetTypes()
-            .SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-            .Where(m => m.GetCustomAttribute<DllImportAttribute>() is not null)
-            .Select(m => m.Name)
-            .ToList();
+        var imports = Imports(typeof(Fwpm).Assembly).Where(i => i.Type != typeof(FwpmWrite)).ToList();
         Assert.NotEmpty(imports);
-        Assert.All(imports, name => Assert.Matches(ReadOnly, name));
+        Assert.All(imports, i => Assert.Matches(ReadOnly, i.Name));
     }
+
+    // The complete set of WFP state changes wfpu can make. Adding to it is a reviewed decision.
+    private static readonly string[] WriteImports =
+    [
+        "FwpmTransactionBegin0", "FwpmTransactionCommit0", "FwpmTransactionAbort0",
+        "FwpmProviderAdd0", "FwpmProviderDeleteByKey0",
+        "FwpmSubLayerAdd0", "FwpmSubLayerDeleteByKey0",
+        "FwpmFilterAdd0", "FwpmFilterDeleteByKey0",
+    ];
+
+    [Fact]
+    public void FwpmWriteHasExactlyTheReviewedImports()
+    {
+        var imports = Imports(typeof(Fwpm).Assembly).Where(i => i.Type == typeof(FwpmWrite)).Select(i => i.Name).Order(StringComparer.Ordinal);
+        Assert.Equal(WriteImports.Order(StringComparer.Ordinal), imports);
+    }
+
+    [Fact]
+    public void TheCliHasNoNativeImports() => Assert.Empty(Imports(typeof(Wfpu.Cli.Program).Assembly));
 
     [Fact]
     public void HyperVScriptUsesOnlyGetCmdlets()

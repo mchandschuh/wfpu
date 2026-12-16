@@ -69,7 +69,7 @@ public static class FirewallReader
         finally { Release(policy); }
     }
 
-    private static FirewallRule ReadRule(object r)
+    internal static FirewallRule ReadRule(object r)
     {
         string? group = Opt<string>(r, "Grouping");
         string name = Opt<string>(r, "Name") ?? "";

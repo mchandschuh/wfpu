@@ -1,3 +1,4 @@
+using Wfpu.Apply;
 using Wfpu.Config;
 using Wfpu.Plan;
 
@@ -90,5 +91,28 @@ internal static class PlanRenderers
         }
         w.WriteLine();
         w.WriteLine(v.Drift is null ? "Plan only: nothing was changed." : "Read-only check: nothing was changed.");
+    }
+
+    /// <summary>apply / confirm / revert / remove-all.</summary>
+    public static void Apply(ApplyView v, TextWriter w)
+    {
+        // The plan was already shown before the confirmation prompt; show it again only when it was not.
+        if (v.Plan is not null && v.Outcome is "dry-run" or "refused" or "unchanged") Render(v.Plan, w, all: false);
+        if (v.Write is { } r)
+        {
+            w.WriteLine();
+            w.WriteLine($"WFP transaction committed: deleted {r.FiltersDeleted} filter(s), {r.SublayersDeleted} sublayer(s){(r.ProviderDeleted ? ", the provider" : "")}; " +
+                        $"added {(r.ProviderAdded ? "the provider, " : "")}{r.SublayersAdded} sublayer(s), {r.FiltersAdded} filter(s).");
+        }
+        if (v.VerifyProblems.Count > 0)
+        {
+            w.WriteLine();
+            w.WriteLine("Verify found:");
+            foreach (var p in v.VerifyProblems) w.WriteLine($"  - {p}");
+        }
+        w.WriteLine();
+        w.WriteLine($"{v.Operation}: {v.Outcome.ToUpperInvariant()}{(v.Message is null ? "" : $". {v.Message}")}");
+        if (v.Snapshot is not null) w.WriteLine($"snapshot: {v.Snapshot}");
+        if (v.ConfirmBy is { } by) w.WriteLine($"dead-man task {v.DeadmanTask} reverts at {by:yyyy-MM-dd HH:mm:ss} unless 'wfpu confirm' runs first.");
     }
 }

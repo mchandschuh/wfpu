@@ -26,7 +26,7 @@ public sealed record HyperVState(IReadOnlyList<HyperVCreator> Creators, IReadOnl
 /// <summary>
 /// Reads the Hyper-V firewall (WSL) through the in-box NetSecurity cmdlets. There is no cached
 /// NuGet package for CIM/WMI, and late-bound SWbem returns empty properties for these CDXML
-/// classes. Runs powershell.exe read-only (Get-* cmdlets only). Note: the machine's PowerShell
+/// classes. Its own script uses Get-* cmdlets only. Note: the machine's PowerShell
 /// transcription policy records each invocation in the transcript directory.
 /// </summary>
 public static class HyperVReader
@@ -50,6 +50,14 @@ public static class HyperVReader
 
     public static HyperVState Read(TimeSpan? timeout = null)
     {
+        string json = Run(Script, timeout ?? TimeSpan.FromSeconds(90));
+        if (json.Length == 0) throw new InvalidOperationException("Hyper-V firewall query returned nothing");
+        return Parse(json);
+    }
+
+    /// <summary>Runs a script in Windows PowerShell and returns its trimmed stdout; throws when it fails.</summary>
+    internal static string Run(string script, TimeSpan timeout)
+    {
         string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
         var psi = new ProcessStartInfo(ps)
         {
@@ -60,21 +68,20 @@ public static class HyperVReader
             StandardOutputEncoding = Encoding.UTF8,
         };
         foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                     Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n" + Script)) })
+                     Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n" + script)) })
             psi.ArgumentList.Add(a);
 
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("could not start powershell.exe");
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        if (!p.WaitForExit(timeout ?? TimeSpan.FromSeconds(90)))
+        if (!p.WaitForExit(timeout))
         {
             try { p.Kill(); } catch (InvalidOperationException) { }
-            throw new TimeoutException("Hyper-V firewall query timed out");
+            throw new TimeoutException("Hyper-V firewall command timed out");
         }
-        string json = stdout.Result.Trim();
-        if (p.ExitCode != 0 || json.Length == 0)
-            throw new InvalidOperationException($"Hyper-V firewall query failed (exit {p.ExitCode}): {FirstLine(stderr.Result)}");
-        return Parse(json);
+        if (p.ExitCode != 0)
+            throw new InvalidOperationException($"Hyper-V firewall command failed (exit {p.ExitCode}): {FirstLine(stderr.Result)}");
+        return stdout.Result.Trim();
     }
 
     public static HyperVState Parse(string json)

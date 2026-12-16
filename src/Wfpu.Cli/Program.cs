@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Runtime.InteropServices;
 using System.Text;
+using Wfpu.Apply;
 using Wfpu.Cli.Text;
 using Wfpu.Plan;
 using Wfpu.Query;
@@ -23,7 +24,7 @@ public static class Program
             return ExitCodes.InternalError;
         }
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch (IOException) { }
-        return Run(args, new QueryService(), new ConfigService(), Console.Out, Console.Error);
+        return Run(args, new QueryService(), new ConfigService(), new ApplyService(), Console.Out, Console.Error);
     }
 
     /// <summary>Entry point for tests and hosts: runs one command line against <paramref name="queries"/>.</summary>
@@ -31,10 +32,17 @@ public static class Program
         Run(args, queries, new ConfigService(), stdout, stderr);
 
     /// <summary>Entry point for tests and hosts, with an explicit config service (validate, plan, test).</summary>
-    public static int Run(string[] args, IQueryService queries, IConfigService configs, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, IQueryService queries, IConfigService configs, TextWriter stdout, TextWriter stderr) =>
+        Run(args, queries, configs, null, stdout, stderr);
+
+    /// <summary>
+    /// Entry point with an explicit apply service. <paramref name="applier"/> null = apply, confirm, revert and
+    /// remove-all refuse to run: only <see cref="Main"/> (and tests, with fakes) can change machine state.
+    /// </summary>
+    public static int Run(string[] args, IQueryService queries, IConfigService configs, ApplyService? applier, TextWriter stdout, TextWriter stderr)
     {
         bool json = args.Contains("--json", StringComparer.Ordinal);
-        var cli = new Cli(queries, configs, stdout, stderr);
+        var cli = new Cli(queries, configs, applier, stdout, stderr);
         var root = cli.BuildRoot();
         var parse = root.Parse(args);
         if (parse.Errors.Count > 0)
@@ -56,7 +64,7 @@ public static class Program
 
     /// <summary>Builds the command tree (exposed for tests that enumerate every command).</summary>
     public static RootCommand BuildRoot(IQueryService queries, TextWriter stdout, TextWriter stderr) =>
-        new Cli(queries, new ConfigService(), stdout, stderr).BuildRoot();
+        new Cli(queries, new ConfigService(), null, stdout, stderr).BuildRoot();
 
     /// <summary>"query summary" for the summary command; "" for the root.</summary>
     public static string CommandPath(Command c)
@@ -67,7 +75,10 @@ public static class Program
         return string.Join(" ", names);
     }
 
-    private sealed class Cli(IQueryService q, IConfigService cfg, TextWriter stdout, TextWriter stderr)
+    /// <summary>Reads the answer to apply's confirmation prompt (tests replace it).</summary>
+    internal static Func<string?> ReadLine { get; set; } = Console.ReadLine;
+
+    private sealed class Cli(IQueryService q, IConfigService cfg, ApplyService? applierOrNull, TextWriter stdout, TextWriter stderr)
     {
         private readonly Option<bool> _json = new("--json")
         {
@@ -75,9 +86,13 @@ public static class Program
             Recursive = true,
         };
 
+        /// <summary>The state-changing service; null in hosts that did not pass one (then those commands refuse).</summary>
+        private ApplyService applier => applierOrNull ?? throw new NotImplementedException(
+            "this host was started without an apply service; apply, confirm, revert and remove-all are only available from wfpu.exe");
+
         public RootCommand BuildRoot()
         {
-            var root = new RootCommand("wfpu: Windows Filtering Platform lockdown utility (this build is read-only: query, validate, plan, test)");
+            var root = new RootCommand("wfpu: Windows Filtering Platform lockdown utility (query, validate, plan, test; apply/confirm/revert/remove-all, allow/disallow)");
             root.Options.Add(_json);
 
             var version = new Command("version", "Print the tool version");
@@ -210,6 +225,111 @@ public static class Program
                 pr => PlanRenderers.Plan(pr.GetValue(tAll)), tScope, tMissing, tAll);
             test.Arguments.Add(tFile);
             root.Subcommands.Add(test);
+
+            AddApplyCommands(root, File, AllowMissing, Scope);
+        }
+
+        /// <summary>apply, confirm, revert, remove-all (03-apply.md). The only commands that change state.</summary>
+        private void AddApplyCommands(RootCommand root, Func<Argument<string>> file, Func<Option<bool>> allowMissing, Func<Option<string?>> scope)
+        {
+            var aFile = file();
+            var aMode = new Option<string>("--mode") { Description = "merge (add the file to what is applied) | remove (take the file's items out) | replace (the file is the whole config); required", Required = true };
+            aMode.AcceptOnlyFromAmong("merge", "remove", "replace");
+            var aScope = scope();
+            aScope.Description = "Comma-separated; must include wfp,link. Default: every scope apply manages";
+            var aMissing = allowMissing();
+            var aDry = new Option<bool>("--dry-run") { Description = "Plan and check everything, change nothing" };
+            var aYes = new Option<bool>("--yes", "-y") { Description = "Do not ask for confirmation (required with --json)" };
+            var aTimeout = new Option<int?>("--confirm-timeout") { Description = "Seconds until a SYSTEM task reverts the apply unless 'wfpu confirm' runs (30-86400). Use it whenever the change could cut you off" };
+            var apply = new Command("apply", "Apply a config, verify, and record it (needs elevation)");
+            apply.Arguments.Add(aFile);
+            foreach (var o in new Option[] { aMode, aScope, aMissing, aDry, aYes, aTimeout }) apply.Options.Add(o);
+            apply.SetAction(pr => Guard(pr, apply, () =>
+            {
+                bool json = pr.GetValue(_json), yes = pr.GetValue(aYes), dry = pr.GetValue(aDry);
+                if (json && !yes && !dry) throw new ArgumentException("--json needs --yes (or --dry-run): there is no prompt in JSON mode");
+                var req = new ApplyRequest(pr.GetValue(aFile)!, ParseMode(pr.GetValue(aMode)), ParseScopes(pr.GetValue(aScope)), pr.GetValue(aMissing), dry,
+                    pr.GetValue(aTimeout));
+                Func<PlanView, bool>? confirm = yes ? null : plan =>
+                {
+                    PlanRenderers.Plan(false)(plan, stdout);
+                    stdout.WriteLine();
+                    if (req.ConfirmTimeoutSeconds is null)
+                        stdout.WriteLine("No --confirm-timeout: if this cuts off your connection, nothing reverts it automatically.");
+                    stdout.Write("Apply these changes? Type 'yes' to continue: ");
+                    stdout.Flush();
+                    return string.Equals(ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase);
+                };
+                return Emit(pr, apply, applier.Apply(req, confirm));
+            }));
+            root.Subcommands.Add(apply);
+
+            var confirmCmd = new Command("confirm", "Keep the last apply: cancel its dead-man revert (needs elevation)");
+            confirmCmd.SetAction(pr => Guard(pr, confirmCmd, () => Emit(pr, confirmCmd, applier.Confirm())));
+            root.Subcommands.Add(confirmCmd);
+
+            var deadman = new Option<bool>("--deadman") { Description = "Run by the dead-man task: act only if an apply is still unconfirmed past its deadline", Hidden = true };
+            var revert = new Command("revert", "Go back to the state before the last apply (the previous config, or no wfpu objects) (needs elevation)");
+            revert.Options.Add(deadman);
+            revert.SetAction(pr => Guard(pr, revert, () => Emit(pr, revert, applier.Revert(pr.GetValue(deadman)))));
+            root.Subcommands.Add(revert);
+
+            var sure = new Option<bool>("--yes-i-am-sure") { Description = "Required: removing wfpu's filters can open the network", Required = true };
+            var rScope = scope();
+            rScope.Description = "Accepted for compatibility; remove-all always removes everything wfpu applied";
+            var removeAll = new Command("remove-all", "Break-glass: delete every WFP object wfpu owns (provider, sublayers, filters) (needs elevation)");
+            removeAll.Options.Add(sure);
+            removeAll.Options.Add(rScope);
+            removeAll.SetAction(pr => Guard(pr, removeAll, () => Emit(pr, removeAll, applier.RemoveAll(ParseScopes(pr.GetValue(rScope))))));
+            root.Subcommands.Add(removeAll);
+
+            var domain = new Argument<string>("domain") { Description = "Host name, e.g. example.com" };
+            var port = new Option<int[]>("--port") { Description = "443 (default) and/or 80; repeat for both", AllowMultipleArgumentsPerToken = true };
+            var length = new Option<string>("--for") { Description = "How long: 90s, 30m or 2h (1m to 24h)", DefaultValueFactory = _ => "30m" };
+            var wsl = new Option<bool>("--wsl") { Description = "Also allow it from WSL (every Linux process)" };
+            var only = new Option<string?>("--program") { Description = "Limit the Windows rule to this executable (default: any program)" };
+            var address = new Option<string[]>("--address") { Description = "Use this IPv4 address instead of looking the name up", AllowMultipleArgumentsPerToken = true };
+            var resolver = new Option<string>("--resolver") { Description = "DNS server to ask", DefaultValueFactory = _ => "1.1.1.1" };
+            var allow = new Command("allow", "Temporarily allow a domain on TCP 443/80; it is removed automatically (needs elevation)");
+            allow.Arguments.Add(domain);
+            foreach (var o in new Option[] { port, length, wsl, only, address, resolver }) allow.Options.Add(o);
+            allow.SetAction(pr => Guard(pr, allow, () => Emit(pr, allow, applier.Allow(new AllowRequest(pr.GetValue(domain)!,
+                ParseDuration(pr.GetValue(length)!), pr.GetValue(port), pr.GetValue(wsl), pr.GetValue(only), pr.GetValue(address), pr.GetValue(resolver)!)))));
+            root.Subcommands.Add(allow);
+
+            var gone = new Argument<string>("domain") { Description = "A domain added with 'wfpu allow'" };
+            var disallow = new Command("disallow", "Remove a temporary allow now (needs elevation)");
+            disallow.Arguments.Add(gone);
+            disallow.SetAction(pr => Guard(pr, disallow, () => Emit(pr, disallow, applier.Expire(pr.GetValue(gone)))));
+            root.Subcommands.Add(disallow);
+
+            var expire = new Command("expire", "Remove temporary allows past their deadline (run by the wfpu-expire task)") { Hidden = true };
+            expire.SetAction(pr => Guard(pr, expire, () => Emit(pr, expire, applier.Expire())));
+            root.Subcommands.Add(expire);
+        }
+
+        private static TimeSpan ParseDuration(string s)
+        {
+            if (s.Length > 1 && int.TryParse(s[..^1], out int n))
+            {
+                if (s[^1] == 's') return TimeSpan.FromSeconds(n);
+                if (s[^1] == 'm') return TimeSpan.FromMinutes(n);
+                if (s[^1] == 'h') return TimeSpan.FromHours(n);
+            }
+            throw new ArgumentException("--for takes a number followed by s, m or h, e.g. 30m");
+        }
+
+        private int Emit(ParseResult pr, Command c, QueryResult<ApplyView> r)
+        {
+            if (pr.GetValue(_json))
+            {
+                stdout.WriteLine(WfpuJson.Serialize(WfpuJson.Envelope(CommandPath(c), r)));
+                return r.ExitCode;
+            }
+            if (r.Data is not null) PlanRenderers.Apply(r.Data, stdout);
+            foreach (var u in r.Unavailable) stdout.WriteLine($"unavailable: {u}");
+            foreach (var x in r.Warnings) stdout.WriteLine($"! {x}");
+            return r.ExitCode;
         }
 
         private Command View<T>(string name, string description, Func<ParseResult, QueryResult<T>> run, Action<T, TextWriter> text, params Option[] options)

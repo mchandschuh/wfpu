@@ -356,8 +356,13 @@ public static class Compiler
                     ("icmpTypes", Canon.Icmp(r.Icmp is { } ic ? $"{ic.Type}:{(ic.Code is { } code ? code.ToString(CultureInfo.InvariantCulture) : "*")}" : null)),
                     ("interfaces", ifaces),
                     ("profiles", "All"));
+                var spec = new FirewallRule(name, c.RuleGroup, true, props["direction"], props["action"],
+                    prog?.Path is { } path ? ConfigText.ExpandEnv(path) : null, prog?.Service, props["protocol"],
+                    props["localPorts"], props["remotePorts"], "*", props["remoteAddresses"],
+                    props["icmpTypes"].Length == 0 ? null : props["icmpTypes"], "All", "All",
+                    ifaces is "*" or "" ? [] : ifaces.Split(','), Managed: true);
                 _objects.Add(new DesiredObject("firewall", Kinds.FirewallRule, name, $"rules.{r.Id}", "rule", $"rule {name}", props,
-                    Signature: Canon.FirewallSignature(props)));
+                    Signature: Canon.FirewallSignature(props)) { Spec = spec });
             }
         }
 
@@ -396,7 +401,10 @@ public static class Compiler
                     ("localPorts", Canon.Ports(string.Join(",", r.LocalPort))),
                     ("remotePorts", Canon.Ports(string.Join(",", r.RemotePort))),
                     ("remoteAddresses", r.RemoteIsAny ? "*" : Canon.Addresses(string.Join(",", ConfigValidator.ExpandRemote(r, c)))));
-                _objects.Add(new DesiredObject("hyperv", Kinds.HyperVRule, name, $"rules.{r.Id}", "hyperv-rule", $"Hyper-V rule {name}", props));
+                static string[] Split(string v) => v == "*" ? [] : v.Split(',');
+                var spec = new HyperVRule(name, name, props["direction"], props["action"], "True", props["vmCreatorId"], props["protocol"],
+                    Split(props["localPorts"]), Split(props["remotePorts"]), [], Split(props["remoteAddresses"]));
+                _objects.Add(new DesiredObject("hyperv", Kinds.HyperVRule, name, $"rules.{r.Id}", "hyperv-rule", $"Hyper-V rule {name}", props) { Spec = spec });
             }
 
             if (c.WslConfig is { } w)

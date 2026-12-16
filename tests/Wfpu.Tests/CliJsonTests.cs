@@ -88,8 +88,21 @@ public class CliJsonTests
     {
         var o = new StringWriter();
         var e = new StringWriter();
-        int code = Program.Run(args, q, new FakeConfigService(), o, e);
+        int code = Program.Run(args, q, new FakeConfigService(), FakeApplier(), o, e);
         return (code, o.ToString(), e.ToString());
+    }
+
+    /// <summary>
+    /// apply/confirm/revert/remove-all against a fake machine and a temp state folder: CLI tests must never
+    /// reach WFP, even when the test run is elevated (Test-Wfpu.ps1 runs dotnet test elevated).
+    /// </summary>
+    private static Wfpu.Apply.ApplyService FakeApplier()
+    {
+        var m = new FakeMachine();
+        var live = new FakeMachine.Live(m);
+        var store = new Wfpu.Apply.StateStore(Path.Combine(Path.GetTempPath(), "wfpu-cli-tests", Guid.NewGuid().ToString("N")), secure: false);
+        return new Wfpu.Apply.ApplyService(new ConfigService(new FakeEnv(), live), live, new FakeMachine.Writer(m), new FakeMachine.Deadman(), store,
+            () => true, () => DateTimeOffset.Now, () => m.Wfp, binarySource: null);
     }
 
     /// <summary>Every leaf command in the tree, as its path ("query summary", "version", ...).</summary>
@@ -120,6 +133,9 @@ public class CliJsonTests
     {
         "validate" or "test" => ["config.json"],
         "plan" => ["config.json", "--mode", "replace"],
+        "apply" => ["config.json", "--mode", "replace", "--yes"],
+        "remove-all" => ["--yes-i-am-sure"],
+        "allow" or "disallow" => ["example.com"],
         _ => [],
     };
 
@@ -150,7 +166,7 @@ public class CliJsonTests
     public void EveryCommandAlsoRendersText(string command)
     {
         var (code, stdout, stderr) = Run(new FakeQueryService(), [.. command.Split(' '), .. SampleArgs(command)]);
-        Assert.True(code is ExitCodes.Ok or ExitCodes.Usage, $"exit {code}");
+        Assert.True(code is ExitCodes.Ok or ExitCodes.Usage || command == "allow" && code == ExitCodes.Blocked, $"exit {code}"); // allow: no applied config
         Assert.False(stdout.TrimStart().StartsWith('{'), "text mode must not emit JSON");
         Assert.True(stdout.Length > 0 || stderr.Length > 0);
     }

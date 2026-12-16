@@ -19,7 +19,11 @@ public sealed record PlanRequest(
     IReadOnlyList<string>? Scopes = null,
     string? BasePath = null,
     bool AllowMissingInterfaces = false,
-    bool ExitCodeOnChange = false);
+    bool ExitCodeOnChange = false)
+{
+    /// <summary>The config text to plan instead of reading <see cref="Path"/> (apply's composed merge/remove result).</summary>
+    internal string? ConfigText { get; init; }
+}
 
 /// <summary>How a config interface name resolved on this machine.</summary>
 public sealed record ResolvedInterface(string Name, string? Alias, int? IfIndex, string? Guid, string? Status);
@@ -86,6 +90,19 @@ public sealed class MachineLiveSource : ILiveSource
         return Plan.Ledger.TryLoad();
     }
 
+    private bool AppliedHadHyperV()
+    {
+        try
+        {
+            return Ledger()?.AppliedConfig is { } a
+                   && (a.WslHyperV is not null || a.Rules.Any(r => ConfigValidator.ProgramOf(r, a)?.IsVm == true));
+        }
+        catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     public LiveSnapshot Read(WfpuConfig effective, IReadOnlyList<DesiredObject> desired, IReadOnlySet<string> scopes)
     {
         var unavailable = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -110,7 +127,8 @@ public sealed class MachineLiveSource : ILiveSource
         if (Need("firewall"))
             snap = snap with { Firewall = Try(FirewallReader.Read, [Kinds.FirewallProfile, Kinds.FirewallRule, Kinds.FirewallForeignAllow]) };
         // The Hyper-V reader starts PowerShell (and leaves a transcript), so only read it when needed.
-        if (Need("hyperv") && desired.Any(d => d.Scope == "hyperv"))
+        // Also read when the applied config had Hyper-V items, so that removing the last one is planned.
+        if (Need("hyperv") && (desired.Any(d => d.Scope == "hyperv") || AppliedHadHyperV()))
             snap = snap with { HyperV = Try(() => HyperVReader.Read(), [Kinds.HyperVSetting, Kinds.HyperVRule, Kinds.HyperVForeignAllow]) };
         if (Need("wsl") && effective.WslConfig is { } wc)
             snap = snap with
@@ -152,10 +170,12 @@ public sealed class ConfigService(IConfigEnvironment env, ILiveSource live) : IC
     }
 
     /// <summary>Parse → effective config (mode) → semantic validation → compile.</summary>
-    private Prepared Prepare(string path, PlanMode mode, string? basePath, bool allowMissing)
+    private Prepared Prepare(string path, PlanMode mode, string? basePath, bool allowMissing, string? text = null)
     {
         var diags = new List<ConfigDiagnostic>();
-        var parsed = ConfigParser.Load(path, removeProfile: mode == PlanMode.Remove);
+        var parsed = text is null
+            ? ConfigParser.Load(path, removeProfile: mode == PlanMode.Remove)
+            : ConfigParser.Parse(text, removeProfile: mode == PlanMode.Remove);
         diags.AddRange(parsed.Diagnostics);
         if (!parsed.Ok) return new Prepared(null, "-", diags, [], null, null);
 
@@ -238,22 +258,28 @@ public sealed class ConfigService(IConfigEnvironment env, ILiveSource live) : IC
         return new QueryResult<ValidateView>("validate", view, [], [], p.Valid ? ExitCodes.Ok : ExitCodes.Usage);
     }
 
-    public QueryResult<PlanView> Plan(PlanRequest r) => Run(r, test: false);
+    public QueryResult<PlanView> Plan(PlanRequest r) => Run(r, test: false).Result;
 
-    public QueryResult<PlanView> Test(PlanRequest r) => Run(r with { Mode = PlanMode.Replace }, test: true);
+    public QueryResult<PlanView> Test(PlanRequest r) => Run(r with { Mode = PlanMode.Replace }, test: true).Result;
 
-    private QueryResult<PlanView> Run(PlanRequest r, bool test)
+    /// <summary>A plan plus what apply needs to execute it: the effective config, compiled objects and the live snapshot read.</summary>
+    internal sealed record PlanRun(QueryResult<PlanView> Result, WfpuConfig? Effective, CompiledState? Compiled, LiveSnapshot? Live, Ledger? Ledger);
+
+    /// <summary><see cref="Plan"/>, keeping the intermediate results (for apply).</summary>
+    internal PlanRun PlanDetailed(PlanRequest r) => Run(r, test: false);
+
+    private PlanRun Run(PlanRequest r, bool test)
     {
         var scopes = (r.Scopes is { Count: > 0 } ? r.Scopes : Scopes.All).ToHashSet(StringComparer.Ordinal);
         foreach (var s in scopes.Where(s => !Scopes.All.Contains(s)))
             throw new ArgumentException($"unknown scope '{s}' (valid: {string.Join(", ", Scopes.All)})");
 
-        var p = Prepare(r.Path, r.Mode, r.BasePath, r.AllowMissingInterfaces);
+        var p = Prepare(r.Path, r.Mode, r.BasePath, r.AllowMissingInterfaces, r.ConfigText);
         string view = test ? "test" : "plan";
         var scopeList = Scopes.All.Where(scopes.Contains).ToList();
         if (!p.Valid || p.Compiled is null)
-            return new QueryResult<PlanView>(view, new PlanView(r.Path, ModeName(r.Mode), scopeList, p.BaseSource, p.Effective?.Name, false,
-                p.Diagnostics, p.Interfaces, null, [], [], null), [], [], ExitCodes.Usage);
+            return new PlanRun(new QueryResult<PlanView>(view, new PlanView(r.Path, ModeName(r.Mode), scopeList, p.BaseSource, p.Effective?.Name, false,
+                p.Diagnostics, p.Interfaces, null, [], [], null), [], [], ExitCodes.Usage), p.Effective, null, null, p.Ledger);
 
         var snapshot = live.Read(p.Effective!, p.Compiled.Objects, scopes);
         var managedIfs = p.Interfaces.Where(i => i.Guid is not null).Select(i => i.Guid!);
@@ -270,7 +296,8 @@ public sealed class ConfigService(IConfigEnvironment env, ILiveSource live) : IC
         var warnings = new List<string>();
         if (result.Actions.FirstOrDefault(a => !a.Verifiable && a.Action == PlanActions.Unknown) is { } bt)
             warnings.Add($"boot-time filters could not be read back ({bt.Detail}); they are not counted");
-        return new QueryResult<PlanView>(view, new PlanView(r.Path, ModeName(r.Mode), scopeList, p.BaseSource, p.Effective!.Name, true,
-            p.Diagnostics, p.Interfaces, result.Counts, result.Actions, result.Foreign, test ? drift : null), unavailable, warnings, exit);
+        return new PlanRun(new QueryResult<PlanView>(view, new PlanView(r.Path, ModeName(r.Mode), scopeList, p.BaseSource, p.Effective!.Name, true,
+            p.Diagnostics, p.Interfaces, result.Counts, result.Actions, result.Foreign, test ? drift : null), unavailable, warnings, exit),
+            p.Effective, p.Compiled, snapshot, p.Ledger);
     }
 }
