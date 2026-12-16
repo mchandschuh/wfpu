@@ -14,7 +14,7 @@ Everything the CLI shows is available to other C# applications, typed, without s
 Reference the project (or the packed `.nupkg` from a local feed):
 
 ```xml
-<ProjectReference Include="..\windows-wpf-util\src\Wfpu.Core\Wfpu.Core.csproj" />
+<ProjectReference Include="..\wfpu\src\Wfpu.Core\Wfpu.Core.csproj" />
 ```
 
 Target `net10.0-windows`, 64-bit. Run elevated for WFP enumeration and audit policy.

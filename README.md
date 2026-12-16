@@ -1,27 +1,77 @@
-# windows-wpf-util: `wfpu`
+# wfpu
 
-`wfpu` (Windows Filtering Platform Utility) declares a Windows network lockdown in one JSON file
-and keeps the machine in sync with it. It covers the Windows Filtering Platform (WFP) at the
-Ethernet (MAC frame), IP-packet and transport layers, Windows Firewall, the Hyper-V firewall for
-WSL, WLAN SSID filters, hosts-file pins and host hardening.
+Lock down a Windows machine's network from one JSON file: block everything, then allow only what you
+name. `wfpu` (Windows Filtering Platform Utility) shows what it would change before it changes it,
+and can undo it automatically if you lose your connection.
 
-Typical uses:
+## Quick start
 
-- **Block everything**: [`profiles/block-all.json`](profiles/block-all.json).
-- **Block everything except Claude Code → Anthropic API**: [`profiles/claude-only.json`](profiles/claude-only.json)
-  (with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; see [`profiles/README.md`](profiles/README.md)),
-  optionally plus WSL: [`profiles/claude-wsl.json`](profiles/claude-wsl.json).
-- A worked, every-section example with two known networks and MAC pinning:
-  [`.docs/cli/examples/`](.docs/cli/examples/README.md).
+You need 64-bit Windows, the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+(10.0.401 or later), and an administrator account. Have console access: a lockdown can cut off a
+remote session.
 
-> Naming note: the platform is **WFP** (Windows Filtering Platform). The repository name keeps
-> the `wpf` spelling.
+**1. Build** (normal PowerShell):
+
+```powershell
+git clone https://github.com/mchandschuh/wfpu.git
+cd wfpu
+dotnet restore wfpu.slnx -s https://api.nuget.org/v3/index.json   # first time only: downloads packages
+dotnet publish src\Wfpu.Cli -c Release -o out\wfpu
+```
+
+**2. Pick a profile.**
+
+| Profile | Leaves open |
+|---|---|
+| [`block-all.json`](profiles/block-all.json) | Loopback only |
+| [`claude-only.json`](profiles/claude-only.json) | Claude Code to the Anthropic API, and DHCP |
+
+For `claude-only`, set `programs.claude.path` in the file to your `claude.exe` (`where.exe claude`), and
+see the [Claude Code settings](profiles/README.md#claude-code-settings).
+
+**3. Preview, apply, confirm** (elevated PowerShell, in the `wfpu` folder):
+
+```powershell
+.\out\wfpu\wfpu.exe plan  profiles\claude-only.json --mode replace     # changes nothing
+.\out\wfpu\wfpu.exe apply profiles\claude-only.json --mode replace --confirm-timeout 300
+.\out\wfpu\wfpu.exe confirm    # keep it; without this it reverts after 300 seconds
+```
+
+The lockdown survives reboots.
+
+**Undo:**
+
+```powershell
+.\out\wfpu\wfpu.exe revert                      # back to the state before the last apply
+.\out\wfpu\wfpu.exe remove-all --yes-i-am-sure  # remove everything wfpu applied
+```
+
+## Everyday commands
+
+Run these elevated, as `.\out\wfpu\wfpu.exe <command>`. Add `--help` to any command for its options.
+
+| Command | What it does |
+|---|---|
+| `query summary` | What is enforced right now |
+| `query applied` | What wfpu last applied |
+| `test <file>` | Has the machine drifted from the file? (exit 0 no, 3 yes) |
+| `apply profiles\sets\github.json --mode merge` | Add a [rule set](profiles/README.md#rule-sets) |
+| `apply profiles\sets\github.json --mode remove` | Take it out again |
+| `allow example.com --for 30m` | Open one site temporarily |
+| `disallow example.com` | Close it early |
+
+## What it covers
+
+The Windows Filtering Platform (WFP) at the Ethernet (MAC frame), IP-packet and transport layers,
+Windows Firewall, the Hyper-V firewall for WSL, WLAN SSID filters, hosts-file pins and host
+hardening. For WSL, add [`claude-wsl.json`](profiles/claude-wsl.json). For a worked example of every
+section, with two known networks and MAC pinning, see [`.docs/cli/examples/`](.docs/cli/examples/README.md).
 
 ## Status
 
 Implemented: `query` views (what is enforced right now, including what `wfpu` last applied and
-the boot-time policy), `validate` / `plan` / `test` for configs, and `apply --mode replace`,
-`confirm`, `revert` and `remove-all` for the **wfp, link, firewall, hosts and hyperv scopes**
+the boot-time policy), `validate` / `plan` / `test` for configs, and `apply` (replace, merge, remove),
+`confirm`, `revert`, `remove-all`, `allow` and `disallow` for the **wfp, link, firewall, hosts and hyperv scopes**
 (persistent filters plus boot-time blocks in one WFP transaction, then firewall rules, hosts pins
 and the WSL firewall, verified, with an optional dead-man revert). WLAN, `.wslconfig` and the other
 scopes are still plan-only. All WFP writes go through nine reviewed functions in one class, and a
@@ -43,20 +93,13 @@ Start here: [`.docs/README.md`](.docs/README.md).
 
 ## Build
 
-Needs the .NET 10 SDK (`global.json`). `nuget.config` restores from the local package cache only,
-so once the packages are cached no network access is needed.
+`nuget.config` restores from the local package cache only, so after the first restore (see
+[Quick start](#quick-start)) no network access is needed.
 
 ```powershell
 dotnet test wfpu.slnx -c Release                      # build + unit tests
 dotnet publish src\Wfpu.Cli -c Release -o out\wfpu    # framework-dependent build -> out\wfpu\wfpu.exe
 dotnet pack src\Wfpu.Core -c Release -o out\pkg       # optional: library package for other applications
-```
-
-Try (elevated for the WFP part):
-
-```powershell
-out\wfpu\wfpu.exe query summary
-out\wfpu\wfpu.exe plan profiles\claude-only.json --mode replace
 ```
 
 Layout: `src/Wfpu.Core` (reusable library: readers, `IQueryService`, config parser/validator,
