@@ -60,6 +60,28 @@ Run these elevated, as `.\out\wfpu\wfpu.exe <command>`. Add `--help` to any comm
 | `allow example.com --for 30m` | Open one site temporarily |
 | `disallow example.com` | Close it early |
 
+## Temporary changes and elevated access
+
+`--confirm-timeout <seconds>` is also an auto-revert. Apply a change that opens more than usual, **don't
+confirm it**, and it stays live for that many seconds (30 to 86400) before wfpu puts the previous state
+back. It works with any `apply`, and still happens if the machine reboots in between.
+
+```powershell
+# web access for 10 minutes
+.\out\wfpu\wfpu.exe apply profiles\sets\outbound-http-and-https.json --mode merge --confirm-timeout 600
+.\out\wfpu\wfpu.exe revert     # only to close it early, before the timer fires
+```
+
+- **Don't run `confirm`** unless you want to keep the change.
+- **One at a time.** Until the change is reverted or confirmed, every other `apply` is refused, including
+  `--mode remove`. Use `revert` to close it early.
+- **After the timer fires, don't run `revert`.** With nothing pending it goes back to the most recent
+  snapshot, which may undo more than you meant.
+- **It only covers what the apply changes.** If the machine already matches, nothing is applied, no timer
+  starts, and what was open stays open.
+
+To open a single site for a while, `allow example.com --for 30m` does it without a config file.
+
 ## What it covers
 
 The Windows Filtering Platform (WFP) at the Ethernet (MAC frame), IP-packet and transport layers,

@@ -123,6 +123,8 @@ added, and blocks are never removed before their replacements exist. So the
 
 - If execute or verify fails, wfpu restores the snapshot and exits **4**. If the restore itself
   fails, it exits **5** and prints the snapshot path and the manual steps.
+- Temporary access: leave an apply unconfirmed to have it live for `<sec>` seconds only
+  ([usage](../../README.md#temporary-changes-and-elevated-access)).
 - `--confirm-timeout <sec>`: after a successful apply, wfpu starts a SYSTEM scheduled task that
   restores the snapshot when the timeout expires, unless `wfpu confirm` runs first. Use it when a
   change could cut off the session you're testing from, for example when changing the Claude rule
