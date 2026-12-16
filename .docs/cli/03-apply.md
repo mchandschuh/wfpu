@@ -148,3 +148,92 @@ Deletes **every owned object** in the selected scopes, and restores ledger-recor
 values (re-enables the foreign allow rules it disabled, restores registry and bindings, removes
 tagged hosts lines). It also removes the wfpu WFP provider and sublayers. It always snapshots first.
 Requires `--yes-i-am-sure`, and also accepts `--confirm-timeout`.
+
+## Implemented in this build
+
+`apply`, `confirm`, `revert` and `remove-all` cover the **wfp, link, firewall, hosts and hyperv
+scopes** (`wsl`, `wlan`, `host`, `audit` and `capture` are not applied yet). `apply`
+takes all three modes. `merge` and `remove` compose the file with the config recorded in the wfpu
+provider, store the result, and apply it through the same transaction as `replace`. The record holds
+the whole effective config, but items in other scopes are **recorded, not applied**.
+
+`--scope` must include `wfp,link`; the default is every scope above. For firewall, hosts and hyperv:
+
+- Each scope's state is captured into the snapshot before it changes. `revert`, the dead-man switch
+  and any failed write restore it. `remove-all` restores the state from before wfpu first changed it.
+- Order: defaults to block and foreign allow rules off, then the WFP transaction, then rules and hosts.
+- `apply` refuses to loosen a firewall or Hyper-V default, to take over a same-named foreign firewall
+  rule, to override an untagged hosts line, and `builtinAllowRules: "disabled"` for Hyper-V.
+- Block-all-inbound ("shields up") is left as it is. Foreign rules are disabled, never deleted.
+- Hyper-V rules are owned by the `NA-` name prefix, including ones created by hand with it.
+
+`merge` and `remove` are refused when nothing is recorded as applied, or when the record does not
+match its hash. `remove` is also refused when it names a singleton or a `link` entry, because that
+would relax the baseline (`--allow-baseline-changes` isn't implemented).
+
+```powershell
+wfpu apply <config.json> --mode merge|remove|replace [--scope wfp,link,firewall,hosts,hyperv] [--dry-run] [--yes] [--confirm-timeout <30-86400>]
+wfpu confirm
+wfpu revert
+wfpu remove-all --yes-i-am-sure
+```
+
+All of them need an elevated prompt. What `apply` does:
+
+1. **Plan** the applied scopes exactly as `wfpu plan --mode replace --scope <scopes>` does (for
+   `merge` and `remove`, on the composed config). It
+   refuses when the config is invalid or WFP couldn't be read. If nothing would change and the
+   provider already holds this config's record, it stops: `unchanged`.
+2. **Confirm:** it prints the plan and asks you to type `yes`, unless `--yes`. `--json` needs `--yes`.
+3. **Snapshot:** it records the config currently applied, as read from the wfpu provider (or
+   "nothing"), in `%ProgramData%\wfpu\snapshots\<stamp>\`.
+4. **One WFP transaction:** delete every filter carrying the wfpu provider key, the wfpu sublayers
+   and the provider, then add the provider (with the new applied-state record as `providerData`),
+   the sublayers and every compiled filter: persistent filters plus the boot-time blocks. Then commit.
+   WFP has no call to update a provider, and a provider can't be deleted while it is referenced, so
+   rewriting everything is how the record is replaced. Inside the transaction there's no gap. Any
+   failure aborts, and nothing changes (exit 4, with the `FWP_E_*` name). Objects without the wfpu
+   provider are never deleted. A foreign filter *inside* a wfpu sublayer blocks the apply.
+5. **Verify:** it re-reads the machine, runs `test` for the applied scopes, and checks that the provider
+   holds this record. On any mismatch it reverts to the snapshot (exit 4, or 5 if the revert fails too).
+6. **Record:** it writes `%ProgramData%\wfpu\ledger.json`, the fallback copy for non-elevated reads.
+7. **Dead-man switch** (`--confirm-timeout`): it copies wfpu to `%ProgramData%\wfpu\bin\`, writes
+   `pending.json`, and registers the SYSTEM task `\wfpu-deadman` to run `wfpu revert --deadman` at
+   the deadline. The task has `StartWhenAvailable`, so a deadline missed while the machine was off
+   or rebooting is acted on at the next boot. `wfpu confirm` deletes the task. If the task can't be
+   registered, the apply is reverted at once: a dead-man switch that was asked for is never silently
+   missing. While an apply is pending, another apply is refused.
+
+`revert` goes back to the pending apply's snapshot, or the most recent snapshot. It re-applies that
+config, or, if nothing was applied before, removes every wfpu WFP object. With `--deadman` (the
+task) it does nothing unless an apply is still pending past its deadline. `remove-all` restores
+the other scopes to their pre-wfpu state, removes every wfpu WFP object, cancels a pending dead-man, and snapshots first, so `revert` can undo it.
+
+**State directory security.** The SYSTEM task runs files from `%ProgramData%\wfpu`. wfpu therefore
+sets its ACL (SYSTEM and Administrators full control, Users read, inheritance from ProgramData
+removed). It also refuses to use the directory if anything in it is owned by someone other than
+SYSTEM or Administrators, because a non-admin could have planted a snapshot or binary before wfpu
+first ran. The task never runs wfpu from the build folder.
+
+**Safety tests.** Every WFP-changing import lives in `Native/FwpmWrite.cs`, and the test pins the
+exact list (transaction begin/commit/abort, add/delete-by-key for provider, sublayer and filter).
+Everything else in `Wfpu.Core` must be read-only. The CLI tests run apply against a fake machine,
+so `dotnet test` can never change WFP, even when run elevated.
+
+## Temporary allows
+
+```powershell
+wfpu allow <domain> [--for 30m] [--port 443 80] [--wsl] [--program <exe>] [--address <ipv4>]
+wfpu disallow <domain>
+```
+
+WFP filters, firewall rules and hosts lines have no expiry, so `allow` merges `temp-*` rules (with the
+deadline in their description) and a hosts pin, and the SYSTEM task `\wfpu-expire` removes them. The
+task is registered before the rules are added, runs at the next deadline (or at the next boot if that
+was missed) and retries every 5 minutes. `allow` needs an applied base config.
+
+- Without `--address` the name is looked up: `nslookup.exe` is allowed to one resolver (default
+  1.1.1.1), used, and the rule removed again.
+- The rule opens the addresses, not the name. Other sites on the same CDN address are reachable too.
+- Without `--program`, any Windows program can use it; `--wsl` opens it to every Linux process.
+- A name the applied config already pins is refused.

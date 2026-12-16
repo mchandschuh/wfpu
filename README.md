@@ -19,10 +19,13 @@ Typical uses:
 
 ## Status
 
-**Read-only build.** Implemented: `query` views (what is enforced right now, including what
-`wfpu` last applied and the boot-time policy), and `validate` / `plan` / `test` for configs.
-`apply` doesn't exist yet: nothing in this build can change WFP, firewall or any other state (a
-unit test enforces the native import allowlist).
+Implemented: `query` views (what is enforced right now, including what `wfpu` last applied and
+the boot-time policy), `validate` / `plan` / `test` for configs, and `apply --mode replace`,
+`confirm`, `revert` and `remove-all` for the **wfp, link, firewall, hosts and hyperv scopes**
+(persistent filters plus boot-time blocks in one WFP transaction, then firewall rules, hosts pins
+and the WSL firewall, verified, with an optional dead-man revert). WLAN, `.wslconfig` and the other
+scopes are still plan-only. All WFP writes go through nine reviewed functions in one class, and a
+unit test pins that list.
 
 Design principles:
 

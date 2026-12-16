@@ -1,6 +1,6 @@
 # 02: Configuration file format
 
-One JSON document (UTF-8, no comments) describes the desired managed state. The formal schema is
+One JSON document (UTF-8; `//` and `/* */` comments are allowed, and are not kept in the applied record) describes the desired managed state. The formal schema is
 [schema/wfpu.schema.json](schema/wfpu.schema.json). The full example
 [examples/home-lockdown.json](examples/home-lockdown.json) uses every section; [../../profiles/](../../profiles/) has ready-to-use configs.
 

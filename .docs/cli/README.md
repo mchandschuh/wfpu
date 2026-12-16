@@ -1,10 +1,12 @@
 # `wfpu`: CLI design specification
 
-> **Status: read-only build.** Implemented: the `query` views `summary`, `applied`, `interfaces`,
-> `filters` (incl. `--boot-time`), `sublayers`, `sessions`, `firewall`, `wlan`, `names`, `wsl` and `audit`, and the config
-> pipeline `validate`, `plan` and `test` ([08-validate-plan-test.md](08-validate-plan-test.md)).
+> **Status: wfp/link apply build.** Implemented: the `query` views `summary`, `applied`, `interfaces`,
+> `filters` (incl. `--boot-time`), `sublayers`, `sessions`, `firewall`, `wlan`, `names`, `wsl` and `audit`, the config
+> pipeline `validate`, `plan` and `test` ([08-validate-plan-test.md](08-validate-plan-test.md)), and
+> `apply` / `confirm` / `revert` / `remove-all` for the **wfp, link, firewall, hosts and hyperv scopes**
+> ([03-apply.md](03-apply.md#implemented-in-this-build)).
 > Code: `src/Wfpu.Core` library + `src/Wfpu.Cli`; every command supports `--json`. Still design only:
-> `apply` (nothing changes state yet), `query access/check/drops/foreign/host`, `export`, snapshots.
+> apply for other scopes, `query access/check/drops/foreign/host`, `export`, full snapshots.
 > Testing: [06-testing-query.md](06-testing-query.md).
 > `wfpu` (Windows Filtering Platform Utility) is a
 > working name. This spec turns a hand-built lockdown procedure into a tool, and addresses the
