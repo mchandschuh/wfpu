@@ -690,6 +690,31 @@ public class PlannerTests
     }
 
     [Fact]
+    public void BootTimeFiltersInTheNormalEnumerationAreReadBack()
+    {
+        // BFE returns boot-time filters in the normal enumeration too; the boot-time-only pass then
+        // adds nothing (the reader drops keys it has already seen), and may even fail.
+        var c = Fx.Load("home-lockdown.json");
+        var applied = Fx.AppliedWfp(c);
+        foreach (var err in new string?[] { null, "boot-time enumeration rejected: 0x80320009 ×10" })
+        {
+            var wfp = applied with { Filters = [.. applied.Filters, .. applied.BootTimeFilters], BootTimeFilters = [], BootTimeError = err };
+            Assert.Equal(4, wfp.AllBootTimeFilters.Count);
+            var r = Svc(new LiveSnapshot { Wfp = wfp }).Test(new PlanRequest(Home, PlanMode.Replace, ["wfp", "link"]));
+            Assert.Equal(ExitCodes.Ok, r.ExitCode);
+            Assert.All(r.Data!.Actions, a => Assert.Equal(PlanActions.Unchanged, a.Action));
+        }
+    }
+
+    [Fact]
+    public void AllBootTimeFiltersCombinesBothEnumerations()
+    {
+        var applied = Fx.AppliedWfp(Fx.Load("home-lockdown.json"));
+        var split = applied with { Filters = [.. applied.Filters, applied.BootTimeFilters[0]], BootTimeFilters = applied.BootTimeFilters.Skip(1).ToList() };
+        Assert.Equal(applied.BootTimeFilters.Select(f => f.Key).Order(), split.AllBootTimeFilters.Select(f => f.Key).Order());
+    }
+
+    [Fact]
     public void MissingBootTimeFiltersAreDrift()
     {
         var c = Fx.Load("home-lockdown.json");

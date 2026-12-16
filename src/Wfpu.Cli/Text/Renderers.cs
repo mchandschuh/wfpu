@@ -147,7 +147,7 @@ internal static class Renderers
             w.WriteLine($"Config           {v.ConfigName ?? "(unnamed)"}, sha256 {v.Sha256 ?? "?"}{(v.Sha256Matches == false ? " (MISMATCH: record edited)" : "")}");
             w.WriteLine($"Owned state      {v.OwnedStateObjects} object(s) without on-object markers");
         }
-        w.WriteLine($"Provider         {(v.ProviderPresent ? v.ProviderPersistent == true ? "present, persistent" : "present, NOT persistent" : "absent")}");
+        w.WriteLine($"Provider         {v.ProviderPresent switch { null => "unknown (WFP not readable; needs elevation)", false => "absent", true => v.ProviderPersistent == true ? "present, persistent" : "present, NOT persistent" }}");
         w.WriteLine();
         var t = new Table("MANAGED OBJECTS ON THE MACHINE", "COUNT");
         foreach (var (k, n) in v.ManagedObjects) t.Add(k, n);

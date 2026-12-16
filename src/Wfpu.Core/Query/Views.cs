@@ -36,7 +36,7 @@ public sealed record AppliedView(
     string? Sha256,
     bool? Sha256Matches,
     int OwnedStateObjects,
-    bool ProviderPresent,
+    bool? ProviderPresent,          // null: WFP could not be read (not elevated)
     bool? ProviderPersistent,
     IReadOnlyDictionary<string, int> ManagedObjects,
     System.Text.Json.JsonElement? Config);

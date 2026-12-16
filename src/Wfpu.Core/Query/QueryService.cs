@@ -103,9 +103,10 @@ public sealed class QueryService : IQueryService
         if (snap is null) return c.Result<FiltersView>("filters", null);
 
         IEnumerable<WfpFilter> f = snap.Filters;
+        var allBoot = snap.AllBootTimeFilters;
         if (q.BootTime)
         {
-            f = snap.BootTimeFilters;
+            f = allBoot;
             if (snap.BootTimeError is { } be) c.Unavailable.Add($"boot-time filters: {be}");
         }
         if (!q.AllLayers && q.Layer is null) f = f.Where(x => CoreKinds.Contains(x.LayerKind));
@@ -126,7 +127,7 @@ public sealed class QueryService : IQueryService
         var list = f.OrderBy(x => KindRank(x.LayerKind)).ThenBy(x => x.Layer).ThenByDescending(x => x.SublayerWeight ?? 0)
             .ThenBy(x => x.Sublayer).ThenByDescending(x => x.EffectiveWeight ?? 0).ThenBy(x => x.Id).ToList();
         string scope = (q.AllLayers ? "all layers" : q.Layer ?? "L2, IP, TP, FWD layers") + (q.BootTime ? ", boot-time policy" : "");
-        return c.Result("filters", new FiltersView(scope, list.Count, q.BootTime ? snap.BootTimeFilters.Count : snap.Filters.Count, list));
+        return c.Result("filters", new FiltersView(scope, list.Count, q.BootTime ? allBoot.Count : snap.Filters.Count, list));
     }
 
     // ------------------------------------------------------------------ applied
@@ -168,7 +169,7 @@ public sealed class QueryService : IQueryService
         System.Text.Json.JsonElement? cfg = ledger?.ConfigJson is { } j ? System.Text.Json.JsonDocument.Parse(j).RootElement.Clone() : null;
         var view = new AppliedView(ledger?.Source, ledger?.AppliedAt, ledger?.Mode, ledger?.Tool, ledger?.AppliedConfig?.Name,
             ledger?.Sha256, ledger is { Sha256: { } a, ComputedSha256: { } b2 } ? a == b2 : null, ledger?.Owned.Count ?? 0,
-            provider is not null, provider?.Persistent, counts, cfg);
+            snap is null ? null : provider is not null, provider?.Persistent, counts, cfg);
         return c.Result("applied", view);
     }
 

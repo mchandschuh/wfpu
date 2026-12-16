@@ -52,6 +52,7 @@ public sealed class WfpException(string operation, uint code) : Exception($"{ope
     {
         Fwpm.ERROR_ACCESS_DENIED or Fwpm.FWP_E_ACCESS_DENIED_HRESULT => " (access denied: run elevated)",
         0x800706D9 => " (EPT_S_NOT_REGISTERED: is the Base Filtering Engine running?)",
+        _ when FwpErrors.Names.TryGetValue(code, out var n) => $" ({n})",
         _ => "",
     };
 }
@@ -323,8 +324,16 @@ public sealed record WfpSnapshot
     public required IReadOnlyList<WfpSublayer> Sublayers { get; init; }
     public required IReadOnlyList<WfpFilter> Filters { get; init; }
     public required IReadOnlyList<WfpSession> Sessions { get; init; }
-    /// <summary>Boot-time filters (enumerated separately; see <see cref="BootTimeError"/>).</summary>
+    /// <summary>
+    /// Boot-time filters that the normal enumeration did NOT return (enumerated separately; see
+    /// <see cref="BootTimeError"/>). Boot-time filters the normal enumeration returns are in
+    /// <see cref="Filters"/>; <see cref="AllBootTimeFilters"/> is the complete set.
+    /// </summary>
     public IReadOnlyList<WfpFilter> BootTimeFilters { get; init; } = [];
+
+    /// <summary>Every boot-time filter: those in <see cref="Filters"/> plus <see cref="BootTimeFilters"/>.</summary>
+    public IReadOnlyList<WfpFilter> AllBootTimeFilters =>
+        Filters.Where(f => f.Persistence == "boottime").Concat(BootTimeFilters).ToList();
     /// <summary>Why boot-time filters could not be enumerated, or null.</summary>
     public string? BootTimeError { get; init; }
 

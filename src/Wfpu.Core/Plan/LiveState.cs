@@ -63,7 +63,11 @@ public sealed record LiveState(IReadOnlyList<LiveObject> Objects, IReadOnlyDicti
         if (s.Wfp is { } w)
         {
             Wfp(w, adapters, guids, list);
-            if (w.BootTimeError is { } be) unavailable.TryAdd($"{Kinds.WfpFilter}@boottime", be);
+            // BFE's normal enumeration also returns boot-time filters (observed: every entry of
+            // 'netsh wfp show boottimepolicy' was in it). Only when it shows none at all, and the
+            // boot-time-only enumeration failed, is the boot-time policy actually unread.
+            if (w.BootTimeError is { } be && !w.Filters.Any(f => f.Persistence == "boottime"))
+                unavailable.TryAdd($"{Kinds.WfpFilter}@boottime", be);
         }
         else Mark(unavailable, "WFP not read", Kinds.WfpProvider, Kinds.WfpSublayer, Kinds.WfpFilter);
 
