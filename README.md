@@ -60,6 +60,22 @@ Run these elevated, as `.\out\wfpu\wfpu.exe <command>`. Add `--help` to any comm
 | `allow example.com --for 30m` | Open one site temporarily |
 | `disallow example.com` | Close it early |
 
+## Capturing packets
+
+```powershell
+.\out\wfpu\wfpu.exe monitor --for 30s -o C:\Captures\web.pcapng --port 443   # elevated
+```
+
+`monitor` runs `pktmon`, converts the result and prints the paths: `web.pcapng`, and `web.drops.pcapng` for
+dropped packets. Open them in Wireshark. Without `-o` they go to `%ProgramData%\wfpu-captures`.
+
+- `monitor --stream` prints packets to stdout as they arrive instead, until Ctrl+C, and writes no files.
+  It is `pktmon`'s own text, so it can be piped but not used with `--json`.
+- `--ip`, `--port` and `--proto` narrow the capture. Packets are cut to 128 bytes unless you pass `--full`.
+- Ctrl+C stops early. If the window is closed, a scheduled task stops the capture, or run `monitor stop`.
+- It refuses to start if `pktmon` is already capturing or has filters, so it never replaces yours.
+- Captures contain addresses and, with `--full`, payloads. Don't share or commit them.
+
 ## Temporary changes and elevated access
 
 `--confirm-timeout <seconds>` is also an auto-revert. Apply a change that opens more than usual, **don't

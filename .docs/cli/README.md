@@ -64,6 +64,8 @@ wfpu apply <file.json> --mode <m>         plan, confirm, snapshot, execute, veri
 wfpu confirm | wfpu revert                finish or undo a dead-man apply         → 03-apply.md
 wfpu test  <file.json>                    drift check (exit code 0/3/7)          → 03-apply.md, 08
 wfpu snapshot [list|create|restore <id>]  full pre-change backups                → 03-apply.md
+wfpu monitor [--for 60s] [-o f.pcapng]    timed pktmon capture → pcapng       → ../research/packet-monitoring.md
+wfpu monitor stop                         finish an interrupted capture
 wfpu remove-all --yes-i-am-sure           break-glass: delete every owned object → 03-apply.md
 ```
 

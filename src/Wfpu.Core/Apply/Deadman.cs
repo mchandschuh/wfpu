@@ -40,6 +40,10 @@ public sealed class SchtasksDeadman : IDeadmanScheduler
     public static SchtasksDeadman ForExpiry() =>
         new(ExpiryTaskName, "expire", "wfpu: removes temporary allows (wfpu allow) once they are past their deadline.", retry: true);
 
+    /// <summary>The task that stops a packet capture whose <c>wfpu monitor</c> process did not.</summary>
+    public static SchtasksDeadman ForMonitor() =>
+        new(@"\wfpu-monitor-stop", "monitor stop", "wfpu: stops a packet capture left running by 'wfpu monitor'.", retry: false);
+
     public void Schedule(string exe, DateTimeOffset at, string workDir)
     {
         string xmlPath = Path.Combine(workDir, _name.TrimStart('\\') + ".xml");

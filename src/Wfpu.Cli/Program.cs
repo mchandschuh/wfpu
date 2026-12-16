@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Wfpu.Apply;
 using Wfpu.Cli.Text;
+using Wfpu.Monitor;
 using Wfpu.Plan;
 using Wfpu.Query;
 
@@ -24,7 +25,7 @@ public static class Program
             return ExitCodes.InternalError;
         }
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch (IOException) { }
-        return Run(args, new QueryService(), new ConfigService(), new ApplyService(), Console.Out, Console.Error);
+        return Run(args, new QueryService(), new ConfigService(), new ApplyService(), Console.Out, Console.Error, new MonitorService());
     }
 
     /// <summary>Entry point for tests and hosts: runs one command line against <paramref name="queries"/>.</summary>
@@ -39,10 +40,11 @@ public static class Program
     /// Entry point with an explicit apply service. <paramref name="applier"/> null = apply, confirm, revert and
     /// remove-all refuse to run: only <see cref="Main"/> (and tests, with fakes) can change machine state.
     /// </summary>
-    public static int Run(string[] args, IQueryService queries, IConfigService configs, ApplyService? applier, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, IQueryService queries, IConfigService configs, ApplyService? applier, TextWriter stdout, TextWriter stderr,
+        MonitorService? monitor = null)
     {
         bool json = args.Contains("--json", StringComparer.Ordinal);
-        var cli = new Cli(queries, configs, applier, stdout, stderr);
+        var cli = new Cli(queries, configs, applier, monitor, stdout, stderr);
         var root = cli.BuildRoot();
         var parse = root.Parse(args);
         if (parse.Errors.Count > 0)
@@ -64,7 +66,7 @@ public static class Program
 
     /// <summary>Builds the command tree (exposed for tests that enumerate every command).</summary>
     public static RootCommand BuildRoot(IQueryService queries, TextWriter stdout, TextWriter stderr) =>
-        new Cli(queries, new ConfigService(), null, stdout, stderr).BuildRoot();
+        new Cli(queries, new ConfigService(), null, null, stdout, stderr).BuildRoot();
 
     /// <summary>"query summary" for the summary command; "" for the root.</summary>
     public static string CommandPath(Command c)
@@ -78,7 +80,8 @@ public static class Program
     /// <summary>Reads the answer to apply's confirmation prompt (tests replace it).</summary>
     internal static Func<string?> ReadLine { get; set; } = Console.ReadLine;
 
-    private sealed class Cli(IQueryService q, IConfigService cfg, ApplyService? applierOrNull, TextWriter stdout, TextWriter stderr)
+    private sealed class Cli(IQueryService q, IConfigService cfg, ApplyService? applierOrNull, MonitorService? monitorOrNull,
+        TextWriter stdout, TextWriter stderr)
     {
         private readonly Option<bool> _json = new("--json")
         {
@@ -107,6 +110,7 @@ public static class Program
             root.Subcommands.Add(version);
 
             AddConfigCommands(root);
+            AddMonitorCommand(root);
 
             var query = new Command("query", "Read-only views of the live network policy (.docs/cli/01-query.md)");
             root.Subcommands.Add(query);
@@ -169,6 +173,70 @@ public static class Program
                 query.Subcommands.Add(c);
             }
             return root;
+        }
+
+        /// <summary>null in hosts that did not pass one (then monitor refuses).</summary>
+        private MonitorService monitorService => monitorOrNull ?? throw new NotImplementedException(
+            "this host was started without a capture service; monitor is only available from wfpu.exe");
+
+        private void AddMonitorCommand(RootCommand root)
+        {
+            var length = new Option<string?>("--for") { Description = "How long: 30s, 5m, 1h (5s to 1h; default 60s, or 1h with --stream)" };
+            var stream = new Option<bool>("--stream") { Description = "Print packets to stdout as they arrive, until Ctrl+C; writes no files" };
+            var output = new Option<string?>("--output", "-o") { Description = "pcapng file to write (default: %ProgramData%\\wfpu-captures\\capture-<time>.pcapng)" };
+            var ip = new Option<string[]>("--ip") { Description = "Only this address or CIDR block; repeat for more", AllowMultipleArgumentsPerToken = true };
+            var port = new Option<int[]>("--port") { Description = "Only this port; repeat for more", AllowMultipleArgumentsPerToken = true };
+            var proto = new Option<string?>("--proto") { Description = "tcp | udp | icmp" };
+            proto.AcceptOnlyFromAmong("tcp", "udp", "icmp");
+            var full = new Option<bool>("--full") { Description = "Whole packets, including payloads (default: first 128 bytes)" };
+            var all = new Option<bool>("--all-components") { Description = "Capture at every network stack component, not just adapters (repeats packets)" };
+            var keep = new Option<bool>("--keep-etl") { Description = "Keep pktmon's .etl log next to the output" };
+
+            var monitor = new Command("monitor", "Capture packets for a while with pktmon and convert to pcapng (needs elevation)");
+            foreach (var o in new Option[] { stream, length, output, ip, port, proto, full, all, keep }) monitor.Options.Add(o);
+            monitor.SetAction(pr => Guard(pr, monitor, () =>
+            {
+                var service = monitorService;
+                bool live = pr.GetValue(stream);
+                if (live && pr.GetValue(_json)) throw new ArgumentException("--stream prints pktmon's text and cannot be used with --json");
+                var request = new MonitorRequest(ParseDuration(pr.GetValue(length) ?? (live ? "1h" : "60s")), pr.GetValue(output), pr.GetValue(ip), pr.GetValue(port),
+                    pr.GetValue(proto), pr.GetValue(full), pr.GetValue(all), pr.GetValue(keep));
+                using var cancel = new CancellationTokenSource();
+                ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; cancel.Cancel(); };
+                Console.CancelKeyPress += onCancel;
+                try
+                {
+                    if (live)
+                    {
+                        // stdout carries only packet text, so it can be piped; everything else goes to stderr.
+                        var result = service.Stream(request, text => { stdout.WriteLine(text); stdout.Flush(); }, stderr.WriteLine, cancel.Token);
+                        if (result.ExitCode != ExitCodes.Ok) stderr.WriteLine($"monitor: {result.Data!.Outcome.ToUpperInvariant()}. {result.Data.Message}");
+                        return result.ExitCode;
+                    }
+                    Action<string>? progress = pr.GetValue(_json) ? null : stdout.WriteLine;
+                    return EmitMonitor(pr, monitor, service.Capture(request, cancel.Token, progress));
+                }
+                finally { Console.CancelKeyPress -= onCancel; }
+            }));
+            var stop = new Command("stop", "Stop and convert a capture that 'wfpu monitor' did not finish (needs elevation)");
+            stop.SetAction(pr => Guard(pr, stop, () => EmitMonitor(pr, stop, monitorService.Stop())));
+            monitor.Subcommands.Add(stop);
+            root.Subcommands.Add(monitor);
+        }
+
+        private int EmitMonitor(ParseResult pr, Command c, QueryResult<MonitorView> r)
+        {
+            if (pr.GetValue(_json))
+            {
+                stdout.WriteLine(WfpuJson.Serialize(WfpuJson.Envelope(CommandPath(c), r)));
+                return r.ExitCode;
+            }
+            var v = r.Data!;
+            stdout.WriteLine($"monitor: {v.Outcome.ToUpperInvariant()}{(v.Message is null ? "" : $". {v.Message}")}");
+            if (v.Output is not null) stdout.WriteLine($"packets: {v.Output}");
+            if (v.Drops is not null) stdout.WriteLine($"drops:   {v.Drops}");
+            if (v.Etl is not null) stdout.WriteLine($"etl:     {v.Etl}");
+            return r.ExitCode;
         }
 
         private static PlanMode ParseMode(string? m) => m switch
