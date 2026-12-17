@@ -62,6 +62,7 @@ wfpu validate <file.json> [--mode <m>]    schema + semantic validation (read-onl
 wfpu plan  <file.json> --mode <m>         diff file vs live, show actions        → 03-apply.md, 08
 wfpu apply <file.json> --mode <m>         plan, confirm, snapshot, execute, verify → 03-apply.md
 wfpu confirm | wfpu revert                finish or undo a dead-man apply         → 03-apply.md
+wfpu history [--limit n|--all] [--details] what was applied, reverted, removed    → 03-apply.md
 wfpu test  <file.json>                    drift check (exit code 0/3/7)          → 03-apply.md, 08
 wfpu snapshot [list|create|restore <id>]  full pre-change backups                → 03-apply.md
 wfpu monitor [--for 60s] [-o f.pcapng]    timed pktmon capture → pcapng       → ../research/packet-monitoring.md
@@ -97,7 +98,7 @@ Each part of a config is a **scope**. Every command can be limited with
 | `query firewall/wlan/names/host/interfaces` | full | full |
 | `query filters/access/check/sessions/foreign` | **degraded**: firewall layer only, WFP shown as `unknown` (enumerating WFP needs admin) | full |
 | `query drops/audit` | no (Security log needs admin) | full |
-| `validate` | full | full |
+| `validate`, `history` | full | full |
 | `plan/test/export` | degraded, as above | full |
 | `apply/remove-all/snapshot/confirm/revert` | refused | full |
 

@@ -60,6 +60,8 @@ public sealed class StateStoreOwnerTests : IDisposable
             store.WritePending(new PendingConfirm(snap, DateTimeOffset.UnixEpoch, "sha", Path.Combine(store.BinDir, "wfpu.exe")));
             store.AddToBaseline(new Dictionary<string, string> { ["hosts"] = "[]" });
             store.WriteFile("monitor.json", "{}");
+            store.AppendHistory(new HistoryEntry(DateTimeOffset.UnixEpoch, "apply", "applied"));
+            store.AppendHistory(new HistoryEntry(DateTimeOffset.UnixEpoch, "confirm", "confirmed"));
         });
 
         var entries = Directory.EnumerateFileSystemEntries(Root, "*", SearchOption.AllDirectories).ToList();

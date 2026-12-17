@@ -359,6 +359,12 @@ public static class Program
             revert.SetAction(pr => Guard(pr, revert, () => Emit(pr, revert, applier.Revert(pr.GetValue(deadman), pr.GetValue(ifPending)))));
             root.Subcommands.Add(revert);
 
+            var hLimit = new Option<int>("--limit", "-n") { Description = "How many entries to show, newest first", DefaultValueFactory = _ => 20 };
+            var hAll = new Option<bool>("--all") { Description = "Show every entry" };
+            var hDetails = new Option<bool>("--details") { Description = "Also list the config items each entry changed, and its snapshot" };
+            root.Subcommands.Add(View("history", "Which file was applied and when, with confirms, reverts and removals, newest first",
+                pr => applier.History(pr.GetValue(hAll) ? null : pr.GetValue(hLimit)), pr => HistoryRenderer.For(pr.GetValue(hDetails)), hLimit, hAll, hDetails));
+
             var sure = new Option<bool>("--yes-i-am-sure") { Description = "Required: removing wfpu's filters can open the network", Required = true };
             var rScope = scope();
             rScope.Description = "Accepted for compatibility; remove-all always removes everything wfpu applied";

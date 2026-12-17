@@ -92,7 +92,7 @@ public sealed partial class ApplyService
         if (vm is not null) rules.Add(Rule(slug + "-wsl", "@" + vm));
         var doc = new { schemaVersion = 1, rules, hosts = new[] { new { address = addresses[0], names = new[] { domain } } } };
 
-        var result = MergeTemporary(slug, doc, until);
+        var result = MergeTemporary(slug, doc, until, domain);
         if (result.ExitCode != ExitCodes.Ok) return result;
         return result with
         {
@@ -127,7 +127,7 @@ public sealed partial class ApplyService
     }
 
     /// <summary>The removal task is registered before the rules exist, so they can never outlive it unnoticed.</summary>
-    private QueryResult<ApplyView> MergeTemporary(string name, object doc, DateTimeOffset until)
+    private QueryResult<ApplyView> MergeTemporary(string name, object doc, DateTimeOffset until, string domain)
     {
         var soonest = Temporaries(Applied()).Select(t => t.Until).Append(until).Min();
         try { ScheduleExpiry(soonest); }
@@ -135,7 +135,10 @@ public sealed partial class ApplyService
         {
             return Result("allow", "refused", ExitCodes.Blocked, $"could not schedule the removal, so nothing was allowed: {e.Message}");
         }
-        var result = Apply(new ApplyRequest(WriteTemp(name, doc), PlanMode.Merge));
+        var result = Apply(new ApplyRequest(WriteTemp(name, doc), PlanMode.Merge)
+        {
+            About = new HistoryEntry(default, "allow", "") { Detail = $"{domain} until {until.ToLocalTime():yyyy-MM-dd HH:mm:ss}", Trigger = "user" },
+        });
         SyncExpiry();
         return result;
     }
@@ -147,7 +150,7 @@ public sealed partial class ApplyService
         var until = _now() + TimeSpan.FromMinutes(2);
         var rule = Outbound(DnsRule, "dns-lookup", until, "udp", [resolver], [53]);
         rule["program"] = @"%SystemRoot%\System32\nslookup.exe";
-        var opened = MergeTemporary(DnsRule, new { schemaVersion = 1, rules = new[] { rule } }, until);
+        var opened = MergeTemporary(DnsRule, new { schemaVersion = 1, rules = new[] { rule } }, until, $"DNS lookup of {domain}");
         if (opened.ExitCode != ExitCodes.Ok) return ([], opened);
         try { return (_resolve(domain, resolver), null); }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -202,7 +205,14 @@ public sealed partial class ApplyService
         var doc = new Dictionary<string, object> { ["schemaVersion"] = 1, ["rules"] = gone.Select(t => new { id = t.Id }).ToList() };
         if (pins.Count > 0) doc["hosts"] = pins;
 
-        var result = Apply(new ApplyRequest(WriteTemp("expire", doc), PlanMode.Remove));
+        var result = Apply(new ApplyRequest(WriteTemp("expire", doc), PlanMode.Remove)
+        {
+            About = new HistoryEntry(default, "expire", "")
+            {
+                Detail = string.Join(", ", gone.Select(t => t.Domain).Distinct()),
+                Trigger = domain is null && rules is null ? "expiry" : "user",
+            },
+        });
         SyncExpiry();
         return result;
     }

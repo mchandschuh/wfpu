@@ -13,7 +13,11 @@ public sealed record ApplyRequest(
     IReadOnlyList<string>? Scopes = null,
     bool AllowMissingInterfaces = false,
     bool DryRun = false,
-    int? ConfirmTimeoutSeconds = null);
+    int? ConfirmTimeoutSeconds = null)
+{
+    /// <summary>Set when wfpu wrote the file itself (allow, expire): what the history shows instead of its path.</summary>
+    internal HistoryEntry? About { get; init; }
+}
 
 /// <summary>
 /// Data of apply, confirm, revert and remove-all. <c>Outcome</c>: dry-run, cancelled, refused, unchanged,
@@ -115,7 +119,11 @@ public sealed partial class ApplyService
 
     /// <param name="r">What to apply.</param>
     /// <param name="confirm">Asked once with the plan when there are changes; false cancels. Null = yes.</param>
-    public QueryResult<ApplyView> Apply(ApplyRequest r, Func<PlanView, bool>? confirm = null)
+    public QueryResult<ApplyView> Apply(ApplyRequest r, Func<PlanView, bool>? confirm = null) =>
+        Logged((r.About ?? new HistoryEntry(default, "apply", "") { File = Path.GetFullPath(r.Path), Trigger = "user" })
+            with { Mode = r.Mode.ToString().ToLowerInvariant() }, () => ApplyCore(r, confirm));
+
+    private QueryResult<ApplyView> ApplyCore(ApplyRequest r, Func<PlanView, bool>? confirm)
     {
         const string op = "apply";
         var scopes = CheckScopes(r.Scopes);
@@ -371,7 +379,9 @@ public sealed partial class ApplyService
     }
 
     /// <summary>Keeps the last apply: cancels the dead-man task.</summary>
-    public QueryResult<ApplyView> Confirm()
+    public QueryResult<ApplyView> Confirm() => Logged(new HistoryEntry(default, "confirm", "") { Trigger = "user" }, ConfirmCore);
+
+    private QueryResult<ApplyView> ConfirmCore()
     {
         const string op = "confirm";
         if (!_elevated()) return Result(op, "refused", ExitCodes.NeedsElevation, "confirm needs an elevated prompt (it deletes a SYSTEM task)");
@@ -388,7 +398,10 @@ public sealed partial class ApplyService
     /// <paramref name="ifPending"/> it only acts when an apply is still pending, so a revert that arrives
     /// after the timer fired (or after confirm) never falls back to the most recent snapshot.
     /// </summary>
-    public QueryResult<ApplyView> Revert(bool deadman = false, bool ifPending = false)
+    public QueryResult<ApplyView> Revert(bool deadman = false, bool ifPending = false) =>
+        Logged(new HistoryEntry(default, "revert", "") { Trigger = deadman ? "confirm-timeout" : "user" }, () => RevertCore(deadman, ifPending));
+
+    private QueryResult<ApplyView> RevertCore(bool deadman, bool ifPending)
     {
         const string op = "revert";
         if (!_elevated()) return Result(op, "refused", ExitCodes.NeedsElevation, "revert needs an elevated prompt");
@@ -415,7 +428,10 @@ public sealed partial class ApplyService
     }
 
     /// <summary>Break-glass: removes every WFP object wfpu owns (provider, sublayers, filters) and cancels a pending confirm.</summary>
-    public QueryResult<ApplyView> RemoveAll(IReadOnlyList<string>? scopes = null)
+    public QueryResult<ApplyView> RemoveAll(IReadOnlyList<string>? scopes = null) =>
+        Logged(new HistoryEntry(default, "remove-all", "") { Trigger = "user" }, () => RemoveAllCore(scopes));
+
+    private QueryResult<ApplyView> RemoveAllCore(IReadOnlyList<string>? scopes)
     {
         const string op = "remove-all";
         CheckScopes(scopes);

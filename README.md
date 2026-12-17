@@ -54,6 +54,7 @@ Run these elevated, as `.\out\wfpu\wfpu.exe <command>`. Add `--help` to any comm
 |---|---|
 | `query summary` | What is enforced right now |
 | `query applied` | What wfpu last applied |
+| `history` | Which file was applied and when, with confirms, reverts and removals. Needs no elevation |
 | `test <file>` | Has the machine drifted from the file? (exit 0 no, 3 yes) |
 | `apply profiles\sets\github.json --mode merge` | Add a [rule set](profiles/README.md#rule-sets) |
 | `apply profiles\sets\github.json --mode remove` | Take it out again |

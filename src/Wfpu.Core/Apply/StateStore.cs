@@ -9,12 +9,16 @@ namespace Wfpu.Apply;
 public sealed record PendingConfirm(string Snapshot, DateTimeOffset Deadline, string Sha256, string Exe);
 
 /// <summary>What was applied before an apply: the config to go back to, or none (remove wfpu's objects).</summary>
-public sealed record SnapshotInfo(string Path, string? ConfigJson, string? Mode, string? AppliedAt);
+public sealed record SnapshotInfo(string Path, string? ConfigJson, string? Mode, string? AppliedAt)
+{
+    /// <summary>When the snapshot was saved, which is the time of the operation it was saved for.</summary>
+    public DateTimeOffset? SavedAt { get; init; }
+}
 
 /// <summary>
 /// wfpu's machine state directory, <c>%ProgramData%\wfpu</c>: <c>ledger.json</c> (fallback copy of the
 /// applied-state record), <c>snapshots\&lt;stamp&gt;\</c> (what to revert to), <c>pending.json</c> (an
-/// apply awaiting confirm) and <c>bin\</c> (the wfpu copy the SYSTEM dead-man task runs).
+/// apply awaiting confirm), <c>history.jsonl</c> (what was done, see <see cref="HistoryEntry"/>) and <c>bin\</c> (the wfpu copy the SYSTEM dead-man task runs).
 /// <para>The dead-man task runs as SYSTEM and acts on files here, so the directory is locked down:
 /// SYSTEM and Administrators full control, Users read, inheritance from ProgramData removed, and
 /// every existing entry must be owned by SYSTEM or Administrators (otherwise a non-admin could have
@@ -80,6 +84,52 @@ public sealed class StateStore(string root, bool secure = true)
         if (File.Exists(LedgerPath)) File.Move(LedgerPath, Path.Combine(Root, $"ledger.removed-{now:yyyyMMdd-HHmmss}.json"), overwrite: true);
     }
 
+    /// <summary>Ledgers <see cref="ArchiveLedger"/> moved away, with the time in their name (local, whole seconds).</summary>
+    public IReadOnlyList<(DateTimeOffset At, string Path)> ArchivedLedgers() =>
+        !Directory.Exists(Root) ? [] :
+        (from path in Directory.GetFiles(Root, "ledger.removed-*.json")
+         let stamp = Path.GetFileNameWithoutExtension(path)["ledger.removed-".Length..]
+         where DateTimeOffset.TryParseExact(stamp, "yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture,
+             System.Globalization.DateTimeStyles.AssumeLocal, out _)
+         select (DateTimeOffset.ParseExact(stamp, "yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture), path)).ToList();
+
+    // ------------------------------------------------------------------ history.jsonl
+
+    public string HistoryPath => Path.Combine(Root, "history.jsonl");
+
+    private static readonly JsonSerializerOptions JsonLine = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>Adds one line. Nothing is ever rewritten or removed, also not by remove-all.</summary>
+    public void AppendHistory(HistoryEntry e)
+    {
+        byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(e, JsonLine) + "\n");
+        if (!File.Exists(HistoryPath)) { AtomicWrite(HistoryPath, line); return; } // sets the owner
+        using var f = new FileStream(HistoryPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        // A line cut short by a crash must not swallow this one.
+        bool torn = f.Length > 0 && f.Seek(-1, SeekOrigin.End) >= 0 && f.ReadByte() != '\n';
+        f.Seek(0, SeekOrigin.End);
+        f.Write(torn ? [(byte)'\n', .. line] : line);
+    }
+
+    /// <summary>The logged entries in file order. Lines that do not parse are skipped, with a warning.</summary>
+    public List<HistoryEntry> ReadHistory(List<string> warnings)
+    {
+        var entries = new List<HistoryEntry>();
+        if (!File.Exists(HistoryPath)) return entries;
+        using var reader = new StreamReader(new FileStream(HistoryPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8);
+        for (int n = 1; reader.ReadLine() is { } line; n++)
+        {
+            if (line.Length == 0) continue;
+            try { entries.Add(JsonSerializer.Deserialize<HistoryEntry>(line, JsonLine) ?? throw new JsonException("null")); }
+            catch (JsonException) { warnings.Add($"{HistoryPath} line {n} is not a history entry; skipped"); }
+        }
+        return entries;
+    }
+
     // ------------------------------------------------------------------ non-WFP scopes
 
     private void WriteStates(string path, IReadOnlyDictionary<string, string> states) =>
@@ -134,8 +184,15 @@ public sealed class StateStore(string root, bool secure = true)
         using var doc = JsonDocument.Parse(File.ReadAllText(meta));
         string? Str(string n) => doc.RootElement.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         string cfg = Path.Combine(dir, "previous-config.json");
-        return new SnapshotInfo(dir, Str("previous") == "none" ? null : File.ReadAllText(cfg), Str("mode"), Str("appliedAt"));
+        return new SnapshotInfo(dir, Str("previous") == "none" ? null : File.ReadAllText(cfg), Str("mode"), Str("appliedAt"))
+        {
+            SavedAt = HistoryBuilder.Time(Str("savedAt")),
+        };
     }
+
+    /// <summary>Snapshot folders, oldest first.</summary>
+    public IReadOnlyList<string> Snapshots() =>
+        Directory.Exists(SnapshotsDir) ? Directory.GetDirectories(SnapshotsDir).Order(StringComparer.Ordinal).ToList() : [];
 
     public string? LatestSnapshot() =>
         Directory.Exists(SnapshotsDir) ? Directory.GetDirectories(SnapshotsDir).OrderDescending(StringComparer.Ordinal).FirstOrDefault() : null;

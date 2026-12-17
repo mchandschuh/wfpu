@@ -213,6 +213,21 @@ nothing (`nothing-to-do`, exit 0) unless an apply is still awaiting confirmation
 when the timer may already have fired. `remove-all` restores
 the other scopes to their pre-wfpu state, removes every wfpu WFP object, cancels a pending dead-man, and snapshots first, so `revert` can undo it.
 
+## History
+
+`wfpu history` lists, newest first, every operation that changed what is applied or tried to: the file and
+mode of each `apply`, `allow` and its expiry, `confirm`, `revert` (`auto-revert` when the dead-man task did
+it) and `remove-all`. `confirm` and `revert` name the file they kept or undid. `--details` adds the config items
+that changed, the message and the snapshot. It shows 20 entries unless `--limit <n>` or `--all`.
+
+wfpu appends one JSON line per operation to `%ProgramData%\wfpu\history.jsonl` and never rewrites it. Dry
+runs, refusals and operations with nothing to do are not logged. A history that can't be written is a warning;
+it never fails or reverts an apply.
+
+Operations from before there was a log are rebuilt from the snapshots, the ledger and archived ledgers, and
+marked `(not recorded)`. Those never held the file name, and a confirm left no trace. The mode of an apply that
+was then reverted is also lost (`apply ?`), and of several reverts in a row only the last is known.
+
 **State directory security.** The SYSTEM task runs files from `%ProgramData%\wfpu`. wfpu therefore
 sets its ACL (SYSTEM and Administrators full control, Users read, inheritance from ProgramData
 removed). It also refuses to use the directory if anything in it is owned by someone other than
