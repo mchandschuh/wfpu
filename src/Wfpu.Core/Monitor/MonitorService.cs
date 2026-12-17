@@ -159,7 +159,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
     {
         using (var me = System.Diagnostics.Process.GetCurrentProcess())
             session = session with { OwnerPid = me.Id, OwnerStarted = me.StartTime, Deadline = now() + duration + TimeSpan.FromMinutes(1) };
-        File.WriteAllText(SessionPath, JsonSerializer.Serialize(session, Json));
+        store.WriteFile(Path.GetFileName(SessionPath), JsonSerializer.Serialize(session, Json));
         try
         {
             string exe = binarySource is null ? "wfpu.exe" : store.InstallBinaries(binarySource);

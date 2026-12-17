@@ -19,9 +19,15 @@ public sealed record SnapshotInfo(string Path, string? ConfigJson, string? Mode,
 /// SYSTEM and Administrators full control, Users read, inheritance from ProgramData removed, and
 /// every existing entry must be owned by SYSTEM or Administrators (otherwise a non-admin could have
 /// planted a snapshot or a binary before wfpu first ran).</para>
+/// <para>So every file and folder wfpu creates here is given Administrators as its owner explicitly.
+/// A new object's owner is the creating token's default owner, which is not always Administrators
+/// even when elevated; leaving it to that default once left a user-owned <c>bin\</c> that every later
+/// <see cref="Secure"/> refused.</para>
 /// </summary>
 public sealed class StateStore(string root, bool secure = true)
 {
+    private static readonly SecurityIdentifier Admins = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+
     public static string DefaultRoot =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "wfpu");
 
@@ -40,7 +46,7 @@ public sealed class StateStore(string root, bool secure = true)
         if (!secure) return;
 
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var admins = Admins;
         var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
         const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
 
@@ -76,7 +82,7 @@ public sealed class StateStore(string root, bool secure = true)
 
     // ------------------------------------------------------------------ non-WFP scopes
 
-    private static void WriteStates(string path, IReadOnlyDictionary<string, string> states) =>
+    private void WriteStates(string path, IReadOnlyDictionary<string, string> states) =>
         AtomicWrite(path, JsonSerializer.SerializeToUtf8Bytes(states, Json));
 
     private static Dictionary<string, string> ReadStates(string path) =>
@@ -111,7 +117,8 @@ public sealed class StateStore(string root, bool secure = true)
     public string SaveSnapshot(DateTimeOffset now, string? configJson, string? mode, string? appliedAt)
     {
         string dir = Path.Combine(SnapshotsDir, now.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture));
-        Directory.CreateDirectory(dir);
+        CreateOwnedDirectory(SnapshotsDir);
+        CreateOwnedDirectory(dir);
         if (configJson is not null) AtomicWrite(Path.Combine(dir, "previous-config.json"), Encoding.UTF8.GetBytes(configJson));
         var info = new { previous = configJson is null ? "none" : "previous-config.json", mode, appliedAt, savedAt = now };
         AtomicWrite(Path.Combine(dir, "snapshot.json"), JsonSerializer.SerializeToUtf8Bytes(info, Json));
@@ -158,19 +165,61 @@ public sealed class StateStore(string root, bool secure = true)
         if (!string.Equals(src, dst, StringComparison.OrdinalIgnoreCase))
         {
             if (Directory.Exists(dst)) Directory.Delete(dst, recursive: true);
-            Directory.CreateDirectory(dst);
+            CreateOwnedDirectory(dst);
             foreach (var f in Directory.GetFiles(src))
-                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)));
+            {
+                string to = Path.Combine(dst, Path.GetFileName(f));
+                File.Copy(f, to);
+                Own(to);
+            }
         }
         string exe = Path.Combine(dst, "wfpu.exe");
         if (!File.Exists(exe)) throw new FileNotFoundException($"wfpu.exe not found in {sourceDir}");
         return exe;
     }
 
-    private static void AtomicWrite(string path, byte[] bytes)
+    // ------------------------------------------------------------------ writing with the right owner
+
+    /// <summary>Writes a file directly under <see cref="Root"/> (atomically, owned by Administrators).</summary>
+    public void WriteFile(string name, string text)
+    {
+        if (Path.GetFileName(name) != name) throw new ArgumentException($"'{name}' is not a plain file name", nameof(name));
+        AtomicWrite(Path.Combine(Root, name), Encoding.UTF8.GetBytes(text));
+    }
+
+    private void AtomicWrite(string path, byte[] bytes)
     {
         string tmp = path + ".tmp";
         File.WriteAllBytes(tmp, bytes);
+        Own(tmp); // File.Move keeps the owner, so the final file has it too.
         File.Move(tmp, path, overwrite: true);
+    }
+
+    private void CreateOwnedDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        Own(path);
+    }
+
+    /// <summary>
+    /// Sets Administrators as the owner, and nothing else (only the owner section is written, so the
+    /// inherited ACL stays). An elevated token may always do this: its Administrators group carries
+    /// SE_GROUP_OWNER.
+    /// </summary>
+    private void Own(string path)
+    {
+        if (!secure) return;
+        if (Directory.Exists(path))
+        {
+            var ds = new DirectorySecurity();
+            ds.SetOwner(Admins);
+            new DirectoryInfo(path).SetAccessControl(ds);
+        }
+        else
+        {
+            var fs = new FileSecurity();
+            fs.SetOwner(Admins);
+            new FileInfo(path).SetAccessControl(fs);
+        }
     }
 }
