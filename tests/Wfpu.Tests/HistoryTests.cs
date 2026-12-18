@@ -82,9 +82,13 @@ public sealed class HistoryTests : IDisposable
     {
         string lab = Lab();
         Apply(PlanMode.Replace, Home, timeout: 120);
-        Svc().Confirm();
+        Assert.Equal(Home, Svc().Confirm().Data!.File);                 // the result says it too, for the output
         Apply(PlanMode.Merge, lab, timeout: 120);
-        Svc().Revert();
+        var undone = Svc().Revert();
+        Assert.Equal(lab, undone.Data!.File);
+        var text = new StringWriter();
+        Wfpu.Cli.Text.PlanRenderers.Apply(undone.Data, text);
+        Assert.Contains($"undid:     {lab}", text.ToString());
 
         var h = History();
         Assert.Equal(

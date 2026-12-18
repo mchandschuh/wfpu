@@ -112,6 +112,7 @@ internal static class PlanRenderers
         }
         w.WriteLine();
         w.WriteLine($"{v.Operation}: {v.Outcome.ToUpperInvariant()}{(v.Message is null ? "" : $". {v.Message}")}");
+        if (v.File is not null) w.WriteLine($"{(v.Operation == "confirm" ? "kept" : "undid")}:     {v.File}");
         if (v.Snapshot is not null) w.WriteLine($"snapshot: {v.Snapshot}");
         if (v.ConfirmBy is { } by) w.WriteLine($"dead-man task {v.DeadmanTask} reverts at {by:yyyy-MM-dd HH:mm:ss} unless 'wfpu confirm' runs first.");
     }

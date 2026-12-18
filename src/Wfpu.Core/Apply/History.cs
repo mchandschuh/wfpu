@@ -208,6 +208,19 @@ public sealed partial class ApplyService
         return HistoryBuilder.Build(_store, limit);
     }
 
+    /// <summary>Adds the file whose apply saved the result's snapshot, from the history. Never fails the operation.</summary>
+    private QueryResult<ApplyView> Named(QueryResult<ApplyView> result)
+    {
+        if (result.Data?.Snapshot is not { } snapshot) return result;
+        try
+        {
+            string? file = _store.ReadHistory([]).LastOrDefault(e => e.Operation is not ("confirm" or "revert")
+                && string.Equals(e.Snapshot, snapshot, StringComparison.OrdinalIgnoreCase))?.File;
+            return file is null ? result : result with { Data = result.Data with { File = file } };
+        }
+        catch (Exception e) when (HistoryBuilder.Unreadable(e)) { return result; }
+    }
+
     private Ledger? RecordedState()
     {
         try { return Ledger.TryLoad(_store.LedgerPath); }

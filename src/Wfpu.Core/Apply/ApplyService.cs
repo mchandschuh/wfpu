@@ -47,6 +47,9 @@ public sealed record ApplyView(
     /// <summary>How a monitored apply was closed again. Then <c>Outcome</c> is reverted, ended (it was already
     /// reverted or confirmed elsewhere) or rollback-failed.</summary>
     public ApplyView? Revert { get; init; }
+
+    /// <summary>For confirm and revert: full path of the file whose apply they kept or undid, when the history has it.</summary>
+    public string? File { get; init; }
 }
 
 /// <summary>
@@ -430,7 +433,7 @@ public sealed partial class ApplyService
         if (pending is null) return Result(op, "nothing-to-do", ExitCodes.Ok, "no apply is awaiting confirmation");
         _deadman.Cancel();
         _store.ClearPending();
-        return Result(op, "confirmed", ExitCodes.Ok, "confirmed; the dead-man task was removed and the applied state stays", snapshot: pending.Snapshot);
+        return Named(Result(op, "confirmed", ExitCodes.Ok, "confirmed; the dead-man task was removed and the applied state stays", snapshot: pending.Snapshot));
     }
 
     /// <summary>
@@ -465,7 +468,7 @@ public sealed partial class ApplyService
             TryCancelDeadman();
         }
         SyncExpiry();
-        return Result(op, ok ? "reverted" : "rollback-failed", ok ? ExitCodes.Ok : ExitCodes.RollbackFailed, msg, snapshot: snapshot);
+        return Named(Result(op, ok ? "reverted" : "rollback-failed", ok ? ExitCodes.Ok : ExitCodes.RollbackFailed, msg, snapshot: snapshot));
     }
 
     /// <summary>Break-glass: removes every WFP object wfpu owns (provider, sublayers, filters) and cancels a pending confirm.</summary>
