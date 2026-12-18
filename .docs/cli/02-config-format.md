@@ -29,7 +29,8 @@ One JSON document (UTF-8; `//` and `/* */` comments are allowed, and are not kep
   "hosts":       [ … ],               // scope hosts
   "host":        { … },               // scope host: bindings, registry
   "audit":       { … },               // scope audit
-  "capture":     { … }                // scope capture
+  "capture":     { … },               // scope capture
+  "apply":       { … }                // how this file must be applied (not part of the state)
 }
 ```
 
@@ -356,6 +357,33 @@ change, the previous state is saved in the ledger, so `remove` restores it.
 ```
 
 `capture.bootTask.rotate` keeps N timestamped `boot-*.etl` files instead of overwriting `boot.etl` (F#19).
+
+## `apply`: how the file must be applied
+
+```json
+"apply": {
+  "requireConfirmTimeout": true,
+  "monitor": true,
+  "defaults": { "mode": "merge", "confirmTimeout": "1h", "yes": true }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `requireConfirmTimeout` | `apply` refuses this file without `--confirm-timeout` (exit 2) |
+| `monitor` | `apply` captures packets, as `wfpu monitor` does, from just before the change until it is reverted. Needs `requireConfirmTimeout`; `--confirm-timeout` is then at most `1h` ([details](03-apply.md#monitored-applies)) |
+
+| `defaults.mode` | `merge` or `replace`: used when `--mode` is not given. Without it `--mode` stays required |
+| `defaults.confirmTimeout` | `90s`, `10m`, `1h` or a number of seconds: used when `--confirm-timeout` is not given, except with `--mode remove`, so that taking the file out again stays out |
+| `defaults.yes` | `true` applies without the prompt, as `--yes` does |
+
+With the defaults above, `wfpu apply file.json` is `wfpu apply file.json --mode merge --confirm-timeout 1h --yes`.
+What is typed wins, the defaults taken are printed first, and the result goes through the same checks either way.
+`plan`, `validate` and `test` don't read them.
+
+It describes the file, not the machine: it is not an item, merge never copies it into the applied config, and
+`--mode remove` and `--dry-run` ignore it. It is a guard against applying a broad opening the wrong way, not
+a control: whoever can edit the file can delete it, and `wfpu confirm` still keeps the change.
 
 ---
 

@@ -80,6 +80,14 @@ public static class Program
     /// <summary>Reads the answer to apply's confirmation prompt (tests replace it).</summary>
     internal static Func<string?> ReadLine { get; set; } = Console.ReadLine;
 
+    /// <summary>--confirm-timeout in seconds: a bare number is seconds, otherwise 90s, 10m or 1h. The range is checked by apply.</summary>
+    internal static int? ParseTimeout(string? s)
+    {
+        if (s is null) return null;
+        return Wfpu.Config.ApplyRequirements.ParseSeconds(s)
+            ?? throw new ArgumentException("--confirm-timeout takes a duration such as 90s, 10m or 1h, or a number of seconds");
+    }
+
     private sealed class Cli(IQueryService q, IConfigService cfg, ApplyService? applierOrNull, MonitorService? monitorOrNull,
         TextWriter stdout, TextWriter stderr)
     {
@@ -207,28 +215,16 @@ public static class Program
                 if (live && pr.GetValue(_json)) throw new ArgumentException("--stream prints pktmon's text and cannot be used with --json");
                 var request = new MonitorRequest(ParseDuration(pr.GetValue(length) ?? (live ? "1h" : "60s")), pr.GetValue(output), pr.GetValue(ip), pr.GetValue(port),
                     pr.GetValue(proto), pr.GetValue(full), pr.GetValue(all), pr.GetValue(keep));
-                using var cancel = new CancellationTokenSource();
-                ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; cancel.Cancel(); };
-                // Closing the window, logoff and shutdown end the process when the handler returns, so it
-                // waits for the cleanup. A hard kill cannot be caught: the watcher task covers that.
-                using var done = new ManualResetEventSlim();
-                void OnSignal(PosixSignalContext signal) { signal.Cancel = true; cancel.Cancel(); done.Wait(TimeSpan.FromSeconds(4.5)); }
-                using var onClose = PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnSignal);
-                using var onShutdown = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnSignal);
-                Console.CancelKeyPress += onCancel;
-                try
+                using var cancel = new CancelSignals();
+                if (live)
                 {
-                    if (live)
-                    {
-                        // stdout carries only packet text, so it can be piped; everything else goes to stderr.
-                        var result = service.Stream(request, text => { stdout.WriteLine(text); stdout.Flush(); }, stderr.WriteLine, cancel.Token);
-                        if (result.ExitCode != ExitCodes.Ok) stderr.WriteLine($"monitor: {result.Data!.Outcome.ToUpperInvariant()}. {result.Data.Message}");
-                        return result.ExitCode;
-                    }
-                    Action<string>? progress = pr.GetValue(_json) ? null : stdout.WriteLine;
-                    return EmitMonitor(pr, monitor, service.Capture(request, cancel.Token, progress));
+                    // stdout carries only packet text, so it can be piped; everything else goes to stderr.
+                    var result = service.Stream(request, text => { stdout.WriteLine(text); stdout.Flush(); }, stderr.WriteLine, cancel.Token);
+                    if (result.ExitCode != ExitCodes.Ok) stderr.WriteLine($"monitor: {result.Data!.Outcome.ToUpperInvariant()}. {result.Data.Message}");
+                    return result.ExitCode;
                 }
-                finally { done.Set(); Console.CancelKeyPress -= onCancel; }
+                Action<string>? progress = pr.GetValue(_json) ? null : stdout.WriteLine;
+                return EmitMonitor(pr, monitor, service.Capture(request, cancel.Token, progress));
             }));
             var stop = new Command("stop", "Stop and convert a capture that 'wfpu monitor' did not finish (needs elevation)");
             stop.SetAction(pr => Guard(pr, stop, () => EmitMonitor(pr, stop, monitorService.Stop())));
@@ -246,12 +242,64 @@ public static class Program
                 stdout.WriteLine(WfpuJson.Serialize(WfpuJson.Envelope(CommandPath(c), r)));
                 return r.ExitCode;
             }
-            var v = r.Data!;
+            WriteMonitor(r.Data!);
+            return r.ExitCode;
+        }
+
+        private void WriteMonitor(MonitorView v)
+        {
             stdout.WriteLine($"monitor: {v.Outcome.ToUpperInvariant()}{(v.Message is null ? "" : $". {v.Message}")}");
             if (v.Output is not null) stdout.WriteLine($"packets: {v.Output}");
             if (v.Drops is not null) stdout.WriteLine($"drops:   {v.Drops}");
             if (v.Etl is not null) stdout.WriteLine($"etl:     {v.Etl}");
-            return r.ExitCode;
+            if (v.Activity is not null) stdout.WriteLine($"names:   {v.Activity}");
+        }
+
+        /// <summary>
+        /// Ctrl+C, a closed window, logoff and shutdown as one cancellation, while <paramref name="active"/>
+        /// says there is something to clean up; otherwise they keep their usual effect. Closing the window,
+        /// logoff and shutdown end the process when the handler returns, so it waits for the cleanup (until
+        /// this is disposed). A hard kill cannot be caught: the scheduled tasks cover that.
+        /// </summary>
+        private sealed class CancelSignals : IDisposable
+        {
+            private readonly CancellationTokenSource _cancel = new();
+            private readonly ManualResetEventSlim _done = new();
+            private readonly Func<bool> _active;
+            private readonly ConsoleCancelEventHandler _onCancel;
+            private readonly PosixSignalRegistration _onClose, _onShutdown;
+
+            public CancelSignals(Func<bool>? active = null)
+            {
+                _active = active ?? (() => true);
+                _onCancel = (_, e) =>
+                {
+                    if (!_active()) return;
+                    e.Cancel = true;
+                    _cancel.Cancel();
+                };
+                void OnSignal(PosixSignalContext signal)
+                {
+                    if (!_active()) return;
+                    signal.Cancel = true;
+                    _cancel.Cancel();
+                    _done.Wait(TimeSpan.FromSeconds(4.5));
+                }
+                _onClose = PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnSignal);
+                _onShutdown = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnSignal);
+                Console.CancelKeyPress += _onCancel;
+            }
+
+            public CancellationToken Token => _cancel.Token;
+
+            public void Dispose()
+            {
+                _done.Set();
+                Console.CancelKeyPress -= _onCancel;
+                _onClose.Dispose();
+                _onShutdown.Dispose();
+                // _cancel and _done are left to the collector: a handler may still be using them.
+            }
         }
 
         private static PlanMode ParseMode(string? m) => m switch
@@ -316,23 +364,38 @@ public static class Program
         private void AddApplyCommands(RootCommand root, Func<Argument<string>> file, Func<Option<bool>> allowMissing, Func<Option<string?>> scope)
         {
             var aFile = file();
-            var aMode = new Option<string>("--mode") { Description = "merge (add the file to what is applied) | remove (take the file's items out) | replace (the file is the whole config); required", Required = true };
+            var aMode = new Option<string>("--mode") { Description = "merge (add the file to what is applied) | remove (take the file's items out) | replace (the file is the whole config); required unless the file sets apply.defaults.mode" };
             aMode.AcceptOnlyFromAmong("merge", "remove", "replace");
             var aScope = scope();
             aScope.Description = "Comma-separated; must include wfp,link. Default: every scope apply manages";
             var aMissing = allowMissing();
             var aDry = new Option<bool>("--dry-run") { Description = "Plan and check everything, change nothing" };
             var aYes = new Option<bool>("--yes", "-y") { Description = "Do not ask for confirmation (required with --json)" };
-            var aTimeout = new Option<int?>("--confirm-timeout") { Description = "Seconds until a SYSTEM task reverts the apply unless 'wfpu confirm' runs (30-86400). Use it whenever the change could cut you off" };
+            var aTimeout = new Option<string?>("--confirm-timeout") { Description = "How long until a SYSTEM task reverts the apply unless 'wfpu confirm' runs: 90s, 10m, 1h, or a number of seconds (30s to 24h; at most 1h for a file with apply.monitor). Use it whenever the change could cut you off" };
             var apply = new Command("apply", "Apply a config, verify, and record it (needs elevation)");
             apply.Arguments.Add(aFile);
             foreach (var o in new Option[] { aMode, aScope, aMissing, aDry, aYes, aTimeout }) apply.Options.Add(o);
             apply.SetAction(pr => Guard(pr, apply, () =>
             {
-                bool json = pr.GetValue(_json), yes = pr.GetValue(aYes), dry = pr.GetValue(aDry);
+                bool json = pr.GetValue(_json), dry = pr.GetValue(aDry);
+                // Options the command line leaves out come from the file's apply.defaults, then go through
+                // the same checks. A file that does not parse has none; apply reports its errors below.
+                var defaults = Wfpu.Config.ConfigParser.Load(pr.GetValue(aFile)!, removeProfile: false).Config?.Apply?.Defaults;
+                var used = new List<string>();
+                T Default<T>(T value, string option, string shown)
+                {
+                    used.Add($"{option} {shown}".TrimEnd());
+                    return value;
+                }
+                string mode = pr.GetValue(aMode) ?? (defaults?.Mode is { } m ? Default(m, "--mode", m) : null)
+                    ?? throw new ArgumentException("--mode is required (merge, remove or replace): the file sets no apply.defaults.mode");
+                // A default timeout is for putting the file in; taking it out again must stay out.
+                int? timeout = ParseTimeout(pr.GetValue(aTimeout))
+                    ?? (mode != "remove" && defaults?.ConfirmTimeoutSeconds is { } s ? Default(s, "--confirm-timeout", $"{s}s") : null);
+                bool yes = pr.GetValue(aYes) || (defaults?.Yes == true && Default(true, "--yes", ""));
                 if (json && !yes && !dry) throw new ArgumentException("--json needs --yes (or --dry-run): there is no prompt in JSON mode");
-                var req = new ApplyRequest(pr.GetValue(aFile)!, ParseMode(pr.GetValue(aMode)), ParseScopes(pr.GetValue(aScope)), pr.GetValue(aMissing), dry,
-                    pr.GetValue(aTimeout));
+                if (used.Count > 0 && !json) stdout.WriteLine($"From the file's apply.defaults: {string.Join(" ", used)}");
+                var req = new ApplyRequest(pr.GetValue(aFile)!, ParseMode(mode), ParseScopes(pr.GetValue(aScope)), pr.GetValue(aMissing), dry, timeout);
                 Func<PlanView, bool>? confirm = yes ? null : plan =>
                 {
                     PlanRenderers.Plan(false)(plan, stdout);
@@ -343,7 +406,16 @@ public static class Program
                     stdout.Flush();
                     return string.Equals(ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase);
                 };
-                return Emit(pr, apply, applier.Apply(req, confirm));
+                // A file with apply.monitor is captured until it is reverted; any other goes straight through.
+                var run = new MonitoredApply(applier, monitorOrNull);
+                using var signals = new CancelSignals(() => run.Capturing);
+                return Emit(pr, apply, run.Run(req, confirm, signals.Token, opened =>
+                {
+                    if (json) return;
+                    PlanRenderers.Apply(opened, stdout);
+                    stdout.WriteLine($"Capturing packets until it is reverted at {opened.ConfirmBy:HH:mm:ss}. Press Ctrl+C to revert now.");
+                    stdout.Flush();
+                }));
             }));
             root.Subcommands.Add(apply);
 
@@ -399,7 +471,7 @@ public static class Program
             root.Subcommands.Add(expire);
         }
 
-        private static TimeSpan ParseDuration(string s)
+        internal static TimeSpan ParseDuration(string s)
         {
             if (s.Length > 1 && int.TryParse(s[..^1], out int n))
             {
@@ -417,7 +489,10 @@ public static class Program
                 stdout.WriteLine(WfpuJson.Serialize(WfpuJson.Envelope(CommandPath(c), r)));
                 return r.ExitCode;
             }
-            if (r.Data is not null) PlanRenderers.Apply(r.Data, stdout);
+            // A monitored apply already showed its own result when the change went in.
+            if (r.Data is { Revert: not null } closed) stdout.WriteLine($"{closed.Operation}: {closed.Outcome.ToUpperInvariant()}. {closed.Message}");
+            else if (r.Data is not null) PlanRenderers.Apply(r.Data, stdout);
+            if (r.Data?.Monitor is { } capture) WriteMonitor(capture);
             foreach (var u in r.Unavailable) stdout.WriteLine($"unavailable: {u}");
             foreach (var x in r.Warnings) stdout.WriteLine($"! {x}");
             return r.ExitCode;

@@ -21,7 +21,11 @@ public sealed record MonitorRequest(
     bool KeepEtl = false);
 
 /// <summary>Files a capture produced. <see cref="Etl"/> is null when it was deleted after conversion.</summary>
-public sealed record MonitorView(string Outcome, string? Message, string? Output, string? Drops, string? Etl, int Filters);
+public sealed record MonitorView(string Outcome, string? Message, string? Output, string? Drops, string? Etl, int Filters)
+{
+    /// <summary>The <see cref="ActivityReport"/> JSON written beside the capture.</summary>
+    public string? Activity { get; init; }
+}
 
 /// <summary>
 /// Timed packet capture with pktmon (.docs/research/packet-monitoring.md, phase 1).
@@ -31,7 +35,7 @@ public sealed record MonitorView(string Outcome, string? Message, string? Output
 /// </summary>
 public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler stopper, StateStore store, string captureDir,
     Func<bool> elevated, Func<DateTimeOffset> now, Action<TimeSpan, CancellationToken> wait, string? binarySource,
-    Func<int, DateTimeOffset, bool>? ownerAlive = null)
+    Func<int, DateTimeOffset, bool>? ownerAlive = null, IEventLogs? events = null)
 {
     public const string ResetHint =
         "To clear it, run 'wfpu monitor --reset-pktmon' (this stops any pktmon capture and removes all pktmon filters).";
@@ -45,6 +49,9 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         public int OwnerPid { get; init; }
         public DateTimeOffset OwnerStarted { get; init; }
         public DateTimeOffset Deadline { get; init; }
+        public DateTimeOffset Started { get; init; }
+        public bool DnsLogEnabledByUs { get; init; }
+        public Dictionary<int, string>? Programs { get; init; }
     }
 
     private static bool ProcessAlive(int pid, DateTimeOffset started)
@@ -66,7 +73,8 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
 
     public MonitorService() : this(new SystemPktmon(), SchtasksDeadman.ForMonitor(),
         new StateStore(ProgramData("wfpu-monitor")), ProgramData("wfpu-captures"),
-        WfpuEnvironment.IsElevated, () => DateTimeOffset.Now, (d, ct) => ct.WaitHandle.WaitOne(d), AppContext.BaseDirectory)
+        WfpuEnvironment.IsElevated, () => DateTimeOffset.Now, (d, ct) => ct.WaitHandle.WaitOne(d), AppContext.BaseDirectory,
+        events: new SystemEventLogs())
     { }
 
     private static string ProgramData(string name) =>
@@ -84,11 +92,11 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         string output = r.Output is null ? Path.Combine(captureDir, $"capture-{now():yyyyMMdd-HHmmss}.pcapng") : Path.GetFullPath(r.Output);
         if (r.Output is null) SecureCaptureDir();
         var session = new Session(Path.ChangeExtension(output, ".etl"), output, filters.Count, r.KeepEtl);
-        foreach (var path in new[] { session.Output, session.Etl, DropsPath(output) })
+        foreach (var path in new[] { session.Output, session.Etl, DropsPath(output), ActivityPath(output) })
             if (File.Exists(path)) throw new ArgumentException($"{path} already exists");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
 
-        Begin(session, r.Duration, filters,
+        session = Begin(session, r.Duration, filters,
             () => Require([.. StartArgs(r), "--file-name", session.Etl, "--file-size", "512"]));
 
         progress?.Invoke($"Capturing for {r.Duration}. Press Ctrl+C to stop early.");
@@ -117,7 +125,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
             try { line(text); }
             catch (IOException) { try { ended.Cancel(); } catch (ObjectDisposedException) { } }
         }
-        Begin(session, r.Duration, filters,
+        session = Begin(session, r.Duration, filters,
             () => running = pktmon.Stream([.. StartArgs(r), "--log-mode", "real-time"], Deliver, notice));
 
         using var stream = running!;
@@ -155,13 +163,25 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         ["start", "--capture", "--comp", r.AllComponents ? "all" : "nics", "--pkt-size", r.Full ? "0" : "128"];
 
     /// <summary>Records the session and arranges the stop before anything starts.</summary>
-    private void Begin(Session session, TimeSpan duration, List<string[]> filters, Action start)
+    private Session Begin(Session session, TimeSpan duration, List<string[]> filters, Action start)
     {
         using (var me = System.Diagnostics.Process.GetCurrentProcess())
             session = session with { OwnerPid = me.Id, OwnerStarted = me.StartTime, Deadline = now() + duration + TimeSpan.FromMinutes(1) };
+        bool enableDnsLog = false;
+        // Only a capture that writes files gets a report. Failing to prepare it never blocks the capture.
+        if (events is not null && session.Output.Length > 0)
+        {
+            try { enableDnsLog = !events.IsEnabled(Activity.DnsLog); }
+            catch (InvalidOperationException) { }    // the report says the log could not be read
+            session = session with { Started = now(), DnsLogEnabledByUs = enableDnsLog, Programs = new(events.Processes()) };
+        }
+        // Recorded before the log is enabled, so that every way of ending restores it.
         store.WriteFile(Path.GetFileName(SessionPath), JsonSerializer.Serialize(session, Json));
         try
         {
+            if (enableDnsLog)
+                try { events!.SetEnabled(Activity.DnsLog, true); }
+                catch (InvalidOperationException) { }
             string exe = binarySource is null ? "wfpu.exe" : store.InstallBinaries(binarySource);
             stopper.Schedule(exe, session.Deadline, store.Root);
             stopper.RunNow();
@@ -174,6 +194,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
             Forget();
             throw;
         }
+        return session;
     }
 
     /// <summary>Stops and converts a capture that <see cref="Capture"/> started but did not finish.</summary>
@@ -232,6 +253,19 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
                 return Result("failed", ExitCodes.InternalError, $"'pktmon stop' failed: {stop.Output}. Run 'wfpu monitor stop' to retry. {ResetHint}", etl: s.Etl);
         }
         if (s.Filters > 0) pktmon.Run("filter", "remove");
+        // Read before Forget, which turns the DNS log back off.
+        string? activity = null, activityError = null;
+        if (events is not null && s.Output.Length > 0)
+        {
+            try
+            {
+                var report = Activity.Build(events, s.Started, now(), s.Programs ?? []);
+                File.WriteAllText(ActivityPath(s.Output), JsonSerializer.Serialize(report, ReportJson));
+                activity = ActivityPath(s.Output);
+                if (report.Warnings.Count > 0) activityError = string.Join("; ", report.Warnings);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { activityError = $"activity report not written: {e.Message}"; }
+        }
         Forget();
         if (s.Etl.Length == 0) return Result("stopped", ExitCodes.Ok, null, filters: s.Filters);    // a stream
         if (!File.Exists(s.Etl)) return Result("failed", ExitCodes.InternalError, $"pktmon wrote no log at {s.Etl}");
@@ -244,10 +278,14 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         // Keep the ETL unless both conversions worked: it is the only complete record.
         bool keep = s.KeepEtl || dropped.ExitCode != 0;
         if (!keep) File.Delete(s.Etl);
-        return Result("captured", dropped.ExitCode == 0 ? ExitCodes.Ok : ExitCodes.Partial,
-            dropped.ExitCode == 0 ? null : $"dropped packets could not be converted: {dropped.Output}",
+        var captured = Result("captured", dropped.ExitCode == 0 && activityError is null ? ExitCodes.Ok : ExitCodes.Partial,
+            dropped.ExitCode == 0 ? activityError : $"dropped packets could not be converted: {dropped.Output}",
             s.Output, dropped.ExitCode == 0 ? drops : null, keep ? s.Etl : null, s.Filters);
+        return captured with { Data = captured.Data! with { Activity = activity } };
     }
+
+    private static readonly JsonSerializerOptions ReportJson = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static string ActivityPath(string output) => Path.ChangeExtension(output, ".activity.json");
 
     /// <summary>One pktmon filter per (address, port) pair; pktmon reports a packet that matches any of them.</summary>
     private static List<string[]> Filters(MonitorRequest r)
@@ -308,6 +346,15 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
 
     private void Forget()
     {
+        if (events is not null && File.Exists(SessionPath))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<Session>(File.ReadAllText(SessionPath))!.DnsLogEnabledByUs)
+                    events.SetEnabled(Activity.DnsLog, false);
+            }
+            catch (Exception e) when (e is InvalidOperationException or JsonException or IOException) { }
+        }
         File.Delete(SessionPath);
         try { stopper.Cancel(); }
         catch (InvalidOperationException) { }    // a leftover task finds no session and does nothing

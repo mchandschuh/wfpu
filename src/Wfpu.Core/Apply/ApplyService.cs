@@ -17,6 +17,13 @@ public sealed record ApplyRequest(
 {
     /// <summary>Set when wfpu wrote the file itself (allow, expire): what the history shows instead of its path.</summary>
     internal HistoryEntry? About { get; init; }
+
+    /// <summary>
+    /// Starts the packet capture a file with <c>apply.monitor</c> requires, for an opening of the given
+    /// number of seconds. Called once, just before the first write. Returns null when the capture is
+    /// running, or why it is not: then nothing is changed. Without it such a file is refused.
+    /// </summary>
+    public Func<int, string?>? StartCapture { get; init; }
 }
 
 /// <summary>
@@ -32,7 +39,15 @@ public sealed record ApplyView(
     IReadOnlyList<string> VerifyProblems,
     string? Snapshot,
     DateTimeOffset? ConfirmBy,
-    string? DeadmanTask);
+    string? DeadmanTask)
+{
+    /// <summary>The capture that ran while a file with <c>apply.monitor</c> was applied.</summary>
+    public Wfpu.Monitor.MonitorView? Monitor { get; init; }
+
+    /// <summary>How a monitored apply was closed again. Then <c>Outcome</c> is reverted, ended (it was already
+    /// reverted or confirmed elsewhere) or rollback-failed.</summary>
+    public ApplyView? Revert { get; init; }
+}
 
 /// <summary>
 /// apply / confirm / revert / remove-all (.docs/cli/03-apply.md).
@@ -128,12 +143,27 @@ public sealed partial class ApplyService
         const string op = "apply";
         var scopes = CheckScopes(r.Scopes);
         if (r.ConfirmTimeoutSeconds is < 30 or > 86400)
-            throw new ArgumentException("--confirm-timeout must be between 30 and 86400 seconds");
+            throw new ArgumentException("--confirm-timeout must be between 30s and 24h");
         if (!_elevated()) return Result(op, "refused", ExitCodes.NeedsElevation, "apply needs an elevated prompt");
 
         if (_store.Pending() is { } pend)
             return Result(op, "refused", ExitCodes.Blocked,
                 $"the previous apply is awaiting confirmation (dead-man revert at {pend.Deadline:yyyy-MM-dd HH:mm:ss}). Run 'wfpu confirm' or 'wfpu revert' first.");
+
+        // What the file asks of its own apply. A remove closes things, and a dry run changes nothing.
+        var needs = r.Mode == PlanMode.Remove || r.DryRun || r.About is not null ? null : ConfigParser.Load(r.Path, removeProfile: false).Config?.Apply;
+        if (needs is { RequireConfirmTimeout: true } && r.ConfirmTimeoutSeconds is null)
+            return Result(op, "refused", ExitCodes.Usage,
+                "this file must be applied with --confirm-timeout (it sets apply.requireConfirmTimeout); nothing was changed");
+        if (needs is { Monitor: true })
+        {
+            if (r.ConfirmTimeoutSeconds > ApplyRequirements.MaxMonitoredSeconds)
+                return Result(op, "refused", ExitCodes.Usage,
+                    $"this file is captured while it is applied (apply.monitor), so --confirm-timeout can be at most 1h; nothing was changed");
+            if (r.StartCapture is null)
+                return Result(op, "refused", ExitCodes.Blocked,
+                    "this file must be captured while it is applied (apply.monitor), and this host has no capture service; nothing was changed");
+        }
 
         string? text = null; // merge/remove: the composed config; replace: the file itself
         var notes = new List<string>();
@@ -180,6 +210,10 @@ public sealed partial class ApplyService
 
         if (confirm is not null && !confirm(plan))
             return Result(op, "cancelled", ExitCodes.Blocked, "cancelled; nothing was changed", plan);
+
+        // Before the first write, so that the capture covers the whole opening.
+        if (needs is { Monitor: true } && r.StartCapture!(r.ConfirmTimeoutSeconds!.Value) is { } notCapturing)
+            return Result(op, "refused", ExitCodes.Blocked, $"the capture this file requires did not start ({notCapturing}); nothing was changed", plan);
 
         var writePlan = BuildWritePlan(run.Live.Wfp, run.Effective, run.Compiled, record);
 
@@ -376,6 +410,13 @@ public sealed partial class ApplyService
             catch (Exception e) when (e is not OutOfMemoryException) { failed.Add($"{scope}: {e.Message}"); }
         }
         return failed;
+    }
+
+    /// <summary>True while an apply made with --confirm-timeout is neither confirmed nor reverted.</summary>
+    public bool AwaitingConfirm()
+    {
+        try { return _store.Pending() is not null; }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { return true; }    // being written or removed
     }
 
     /// <summary>Keeps the last apply: cancels the dead-man task.</summary>

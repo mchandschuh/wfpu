@@ -77,6 +77,35 @@ public sealed record AuditSettings(IReadOnlyDictionary<string, string> Subcatego
 
 public sealed record CaptureSettings(bool Enabled, string Components, int PacketSize, int FileSizeMB, string? Directory, int Rotate);
 
+/// <summary>
+/// How this file must be applied (<c>apply</c>). It belongs to the file, not to the machine's state: merge
+/// never copies it, and <c>--mode remove</c> ignores it.
+/// </summary>
+public sealed record ApplyRequirements(bool RequireConfirmTimeout, bool Monitor)
+{
+    /// <summary>The longest <c>--confirm-timeout</c> a monitored apply accepts: the longest capture.</summary>
+    public const int MaxMonitoredSeconds = 3600;
+
+    /// <summary>The range of <c>--confirm-timeout</c>.</summary>
+    public const int MinSeconds = 30, MaxSeconds = 86400;
+
+    /// <summary>What <c>wfpu apply</c> uses for the options the command line leaves out.</summary>
+    public ApplyDefaults? Defaults { get; init; }
+
+    /// <summary>A confirm timeout in seconds: a bare number is seconds, otherwise 90s, 10m or 1h. Null when it is neither.</summary>
+    public static int? ParseSeconds(string text)
+    {
+        if (text.Length == 0 || !char.IsAsciiDigit(text[0])) return null;
+        long unit = text[^1] switch { 's' => 1, 'm' => 60, 'h' => 3600, _ => 0 };
+        string digits = unit == 0 ? text : text[..^1];
+        if (digits.Length == 0 || !digits.All(char.IsAsciiDigit)) return null;
+        return long.TryParse(digits, out long n) ? (int)Math.Min(n * Math.Max(unit, 1), int.MaxValue) : int.MaxValue;
+    }
+}
+
+/// <summary><c>apply.defaults</c>: <c>--mode</c>, <c>--confirm-timeout</c> and <c>--yes</c> when they are not given.</summary>
+public sealed record ApplyDefaults(string? Mode, int? ConfirmTimeoutSeconds, bool Yes);
+
 /// <summary>Binding key: (interface name, component id).</summary>
 public readonly record struct BindingKey(string Interface, string Component)
 {
@@ -114,6 +143,8 @@ public sealed record WfpuConfig
     public IReadOnlyDictionary<string, RegistryValueSpec> Registry { get; init; } = Empty<RegistryValueSpec>();
     public AuditSettings? Audit { get; init; }
     public CaptureSettings? Capture { get; init; }
+    /// <summary>Read from the file being applied only; see <see cref="ApplyRequirements"/>.</summary>
+    public ApplyRequirements? Apply { get; init; }
 
     /// <summary>Effective WSL VM creator id (braced, upper case).</summary>
     public string EffectiveWslCreatorId => ConfigText.BracedGuid(WslVmCreatorId ?? WslCreatorIdDefault);

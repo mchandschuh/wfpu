@@ -68,7 +68,11 @@ Run these elevated, as `.\out\wfpu\wfpu.exe <command>`. Add `--help` to any comm
 ```
 
 `monitor` runs `pktmon`, converts the result and prints the paths: `web.pcapng`, and `web.drops.pcapng` for
-dropped packets. Open them in Wireshark. Without `-o` they go to `%ProgramData%\wfpu-captures`.
+dropped packets. Open them in Wireshark.
+It also writes `web.activity.json`: the names each program looked up with the addresses returned, and each
+program's outbound connections, allowed and blocked. It turns the DNS Client log on for the capture and
+back off after. Connections need WFP connection auditing. A program with its own DNS resolver (Chrome by
+default) shows up only as traffic to port 53, without names. Without `-o` they go to `%ProgramData%\wfpu-captures`.
 
 - `monitor --stream` prints packets to stdout as they arrive instead, until Ctrl+C, and writes no files.
   It is `pktmon`'s own text, so it can be piped but not used with `--json`.
@@ -81,13 +85,13 @@ dropped packets. Open them in Wireshark. Without `-o` they go to `%ProgramData%\
 
 ## Temporary changes and elevated access
 
-`--confirm-timeout <seconds>` is also an auto-revert. Apply a change that opens more than usual, **don't
-confirm it**, and it stays live for that many seconds (30 to 86400) before wfpu puts the previous state
+`--confirm-timeout <time>` is also an auto-revert. Apply a change that opens more than usual, **don't
+confirm it**, and it stays live for that long (`90s`, `10m`, `1h` or a number of seconds; 30s to 24h) before wfpu puts the previous state
 back. It works with any `apply`, and still happens if the machine reboots in between.
 
 ```powershell
 # web access for 10 minutes
-.\out\wfpu\wfpu.exe apply profiles\sets\outbound-http-and-https.json --mode merge --confirm-timeout 600
+.\out\wfpu\wfpu.exe apply profiles\sets\outbound-http-and-https.json --mode merge --confirm-timeout 10m
 .\out\wfpu\wfpu.exe revert --if-pending   # only to close it early; does nothing after the timer fires
 ```
 
@@ -98,6 +102,25 @@ back. It works with any `apply`, and still happens if the machine reboots in bet
   `revert` still goes back to the most recent snapshot, which may undo more than you meant.
 - **It only covers what the apply changes.** If the machine already matches, nothing is applied, no timer
   starts, and what was open stays open.
+
+A file can insist on being applied this way, and on being captured while it is open:
+
+```json
+"apply": { "requireConfirmTimeout": true, "monitor": true }
+```
+
+`apply` then refuses the file without `--confirm-timeout` (at most `1h` with `monitor`), starts a
+[capture](#capturing-packets) just before the change, and keeps running. Ctrl+C, `revert --if-pending` from
+another prompt, or the timer ends it: the change is reverted, then the capture is finished and its files are
+printed. `--mode remove` ignores the setting ([details](.docs/cli/03-apply.md#monitored-applies)).
+
+The file can also supply the options, so that `wfpu apply file.json` is enough:
+
+```json
+"apply": { "requireConfirmTimeout": true, "monitor": true, "defaults": { "mode": "merge", "confirmTimeout": "1h", "yes": true } }
+```
+
+Anything typed on the command line wins. The default timeout is not used with `--mode remove`.
 
 To open a single site for a while, `allow example.com --for 30m` does it without a config file.
 

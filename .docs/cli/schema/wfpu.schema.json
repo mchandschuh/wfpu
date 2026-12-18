@@ -269,6 +269,26 @@
           }
         }
       }
+    },
+
+    "apply": {
+      "description": "How this file must be applied with --mode merge or replace. Not part of the applied state: never merged, ignored by --mode remove.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requireConfirmTimeout": { "type": "boolean", "default": false, "description": "Refuse to apply this file without --confirm-timeout." },
+        "monitor": { "type": "boolean", "default": false, "description": "Capture packets (wfpu monitor) from just before the change until it is reverted. Needs requireConfirmTimeout; --confirm-timeout is then at most 1h." },
+        "defaults": {
+          "description": "What 'wfpu apply' uses for options the command line leaves out. They then go through the same checks as if typed.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["merge", "replace"] },
+            "confirmTimeout": { "description": "90s, 10m, 1h, or a number of seconds (30s to 24h; at most 1h with monitor). Not used with --mode remove.", "type": ["string", "integer"] },
+            "yes": { "type": "boolean", "default": false, "description": "Apply without the confirmation prompt." }
+          }
+        }
+      }
     }
   },
 

@@ -3,7 +3,7 @@
 ```
 wfpu plan  <file.json> --mode merge|remove|replace [--scope …] [--exit-code] [--json]
 wfpu apply <file.json> --mode merge|remove|replace [--scope …] [--dry-run] [--yes]
-           [--confirm-timeout <sec>] [--no-snapshot] [--allow-baseline-changes] [--restart-wsl]
+           [--confirm-timeout <time>] [--no-snapshot] [--allow-baseline-changes] [--restart-wsl]
 wfpu confirm | wfpu revert
 wfpu test  <file.json> [--scope …] [--json]
 wfpu snapshot list | create [--label x] | restore <id>
@@ -125,7 +125,7 @@ added, and blocks are never removed before their replacements exist. So the
   fails, it exits **5** and prints the snapshot path and the manual steps.
 - Temporary access: leave an apply unconfirmed to have it live for `<sec>` seconds only
   ([usage](../../README.md#temporary-changes-and-elevated-access)).
-- `--confirm-timeout <sec>`: after a successful apply, wfpu starts a SYSTEM scheduled task that
+- `--confirm-timeout <time>` (`90s`, `10m`, `1h`, or a number of seconds; 30s to 24h): after a successful apply, wfpu starts a SYSTEM scheduled task that
   restores the snapshot when the timeout expires, unless `wfpu confirm` runs first. Use it when a
   change could cut off the session you're testing from, for example when changing the Claude rule
   from inside Claude Code.
@@ -174,7 +174,7 @@ match its hash. `remove` is also refused when it names a singleton or a `link` e
 would relax the baseline (`--allow-baseline-changes` isn't implemented).
 
 ```powershell
-wfpu apply <config.json> --mode merge|remove|replace [--scope wfp,link,firewall,hosts,hyperv] [--dry-run] [--yes] [--confirm-timeout <30-86400>]
+wfpu apply <config.json> --mode merge|remove|replace [--scope wfp,link,firewall,hosts,hyperv] [--dry-run] [--yes] [--confirm-timeout <30s-24h>]   # --mode, --yes and --confirm-timeout may come from the file's apply.defaults
 wfpu confirm
 wfpu revert [--if-pending]
 wfpu remove-all --yes-i-am-sure
@@ -212,6 +212,24 @@ task) it does nothing unless an apply is still pending past its deadline. With `
 nothing (`nothing-to-do`, exit 0) unless an apply is still awaiting confirmation, so it is safe to run
 when the timer may already have fired. `remove-all` restores
 the other scopes to their pre-wfpu state, removes every wfpu WFP object, cancels a pending dead-man, and snapshots first, so `revert` can undo it.
+
+### Monitored applies
+
+A file with [`"apply": { "requireConfirmTimeout": true, "monitor": true }`](02-config-format.md#apply-how-the-file-must-be-applied)
+is captured for as long as it is applied:
+
+1. After the prompt and before the first write, `apply` starts a capture (`wfpu monitor`, default
+   output). If it can't start, for example because `pktmon` is already capturing, nothing is changed (exit 1).
+2. It applies the file with the dead-man switch, prints the result, and keeps running.
+3. It ends at the first of: Ctrl+C; `wfpu revert --if-pending` or `wfpu confirm` from another prompt; the
+   dead-man task at the deadline; the capture ending by itself.
+4. If the apply is still pending then, it is reverted. Only after that is the capture stopped and converted,
+   so the capture covers the whole opening.
+5. It prints how the apply ended (`reverted`, or `ended` when it was already reverted or confirmed elsewhere)
+   and the capture's files. With `--json` both are in the one envelope: `data.revert` and `data.monitor`.
+
+If the `wfpu apply` process is killed, the monitor's watcher task stops and converts the capture, and the
+dead-man task still reverts the change at the deadline.
 
 ## History
 

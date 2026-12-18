@@ -30,7 +30,7 @@ public static partial class ConfigParser
     private static readonly string[] TopKeys =
     [
         "$schema", "schemaVersion", "name", "description", "persistence", "interfaces", "addressSets", "macSets",
-        "programs", "link", "defaults", "rules", "firewall", "wsl", "wlan", "hosts", "host", "audit", "capture",
+        "programs", "link", "defaults", "rules", "firewall", "wsl", "wlan", "hosts", "host", "audit", "capture", "apply",
     ];
 
     private static readonly string[] RuleKeys =
@@ -270,6 +270,33 @@ public static partial class ConfigParser
             {
                 OnlyKeys(ca, "$.capture", ["bootTask"]);
                 if (Has(ca, "bootTask", out var bt)) c = c with { Capture = Capture(bt, "$.capture.bootTask") };
+            }
+            if (Has(root, "apply", out var ap) && IsObject(ap, "$.apply"))
+            {
+                OnlyKeys(ap, "$.apply", ["requireConfirmTimeout", "monitor", "defaults"]);
+                ApplyDefaults? defaults = null;
+                if (Has(ap, "defaults", out var de) && IsObject(de, "$.apply.defaults"))
+                {
+                    OnlyKeys(de, "$.apply.defaults", ["mode", "confirmTimeout", "yes"]);
+                    string? mode = Has(de, "mode", out var dm) ? Enum(dm, "$.apply.defaults.mode", "merge", "replace") : null;
+                    bool yes = Has(de, "yes", out var dy) && (Bool(dy, "$.apply.defaults.yes") ?? false);
+                    int? seconds = null;
+                    if (Has(de, "confirmTimeout", out var dt))
+                    {
+                        const string path = "$.apply.defaults.confirmTimeout";
+                        seconds = dt.ValueKind == JsonValueKind.Number ? Int(dt, path, ApplyRequirements.MinSeconds, ApplyRequirements.MaxSeconds)
+                            : Str(dt, path) is { } text ? ApplyRequirements.ParseSeconds(text) ?? -1 : null;
+                        if (seconds == -1) Err(path, "must be a duration such as \"90s\", \"10m\" or \"1h\", or a number of seconds");
+                        else if (seconds is < ApplyRequirements.MinSeconds or > ApplyRequirements.MaxSeconds) Err(path, "must be between 30s and 24h");
+                        else if (seconds > ApplyRequirements.MaxMonitoredSeconds && Has(ap, "monitor", out var dmo) && dmo.ValueKind == JsonValueKind.True)
+                            Err(path, "can be at most 1h with \"monitor\": true");
+                    }
+                    defaults = new ApplyDefaults(mode, seconds, yes);
+                }
+                bool timeout = Has(ap, "requireConfirmTimeout", out var rt) && (Bool(rt, "$.apply.requireConfirmTimeout") ?? false);
+                bool monitor = Has(ap, "monitor", out var mo) && (Bool(mo, "$.apply.monitor") ?? false);
+                if (monitor && !timeout) Err("$.apply.monitor", "monitor needs \"requireConfirmTimeout\": true: the capture runs until the change is reverted");
+                c = c with { Apply = new ApplyRequirements(timeout, monitor) { Defaults = defaults } };
             }
             return c;
         }

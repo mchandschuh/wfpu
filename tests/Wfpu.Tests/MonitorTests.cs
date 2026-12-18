@@ -58,11 +58,55 @@ public sealed class MonitorTests : IDisposable
     public MonitorTests() => Directory.CreateDirectory(_dir);
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
+    private sealed class FakeLogs : IEventLogs
+    {
+        public bool DnsEnabled { get; set; }
+        public List<bool> Changes { get; } = [];
+        public bool IsEnabled(string log) => DnsEnabled;
+        public void SetEnabled(string log, bool enabled) { DnsEnabled = enabled; Changes.Add(enabled); }
+        public IReadOnlyDictionary<int, string> Processes() => new Dictionary<int, string> { [7] = "chrome.exe" };
+
+        private static string Ev(int id, string time, params (string Name, string Value)[] data) =>
+            $"<Event xmlns='urn:x'><System><EventID>{id}</EventID><TimeCreated SystemTime='{time}'/><Execution ProcessID='7'/></System><EventData>"
+            + string.Concat(data.Select(d => $"<Data Name='{d.Name}'>{d.Value}</Data>")) + "</EventData></Event>";
+
+        public string Query(string log, string xpath, int? max = null)
+        {
+            const string at = "2026-01-02T03:04:05Z";
+            if (max == 1) return Ev(1, "2026-01-01T00:00:00Z");
+            if (log == Activity.DnsLog)
+                return Ev(3006, at, ("QueryName", "Example.com")) + Ev(3008, at, ("QueryName", "example.com"), ("QueryStatus", "0"), ("QueryResults", "::ffff:10.1.2.3;"));
+            (string, string)[] c = [("Direction", "%%14593"), ("Application", "app.exe"), ("DestAddress", "10.1.2.3"), ("DestPort", "443"), ("Protocol", "6")];
+            return Ev(5157, at, c) + Ev(5152, at, c);
+        }
+    }
+
+    [Fact]
+    public void ReportsNamesAndBlockedConnectionsAndRestoresTheDnsLog()
+    {
+        var logs = new FakeLogs();
+        var svc = new MonitorService(_pktmon, _task, new StateStore(Path.Combine(_dir, "state"), secure: false), Path.Combine(_dir, "captures"),
+            () => true, () => new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), (_, _) => { }, binarySource: null, (_, _) => false, logs);
+        var r = svc.Capture(Request());
+
+        Assert.True(r.ExitCode == ExitCodes.Ok, r.Data!.Message);
+        Assert.Equal([true, false], logs.Changes);
+        var report = System.Text.Json.JsonSerializer.Deserialize<ActivityReport>(File.ReadAllText(r.Data!.Activity!),
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var name = Assert.Single(report.Names);
+        Assert.Equal("example.com", name.Name);
+        Assert.Equal(["chrome.exe"], name.Programs);
+        Assert.Equal(["10.1.2.3"], name.Addresses);
+        var connection = Assert.Single(report.Connections);
+        Assert.Equal((0, 1), (connection.Allowed, connection.Blocked));
+        Assert.Equal(["example.com"], connection.Names);
+    }
+
     [Fact]
     public void CapturesConvertsAndDeletesTheEtl()
     {
         var r = Svc().Capture(Request());
-        Assert.Equal(ExitCodes.Ok, r.ExitCode);
+        Assert.True(r.ExitCode == ExitCodes.Ok, r.Data!.Message);
         Assert.True(File.Exists(r.Data!.Output));
         Assert.EndsWith("out.drops.pcapng", r.Data.Drops);
         Assert.Null(r.Data.Etl);
@@ -122,7 +166,7 @@ public sealed class MonitorTests : IDisposable
         var lines = new List<string>();
         var request = new MonitorRequest(TimeSpan.FromSeconds(30), Ports: [443]);
         var r = Svc().Stream(request, lines.Add, _ => { });
-        Assert.Equal(ExitCodes.Ok, r.ExitCode);
+        Assert.True(r.ExitCode == ExitCodes.Ok, r.Data!.Message);
         Assert.Equal(["packet 1", "packet 2"], lines);
         Assert.Contains("start --capture --comp nics --pkt-size 128 --log-mode real-time", _pktmon.Calls);
         Assert.Contains("filter remove", _pktmon.Calls);
@@ -153,6 +197,112 @@ public sealed class MonitorTests : IDisposable
         Assert.Contains("stop", _pktmon.Calls);
         Assert.Contains("filter remove", _pktmon.Calls);
         Assert.Equal("nothing-to-do", Svc().Watch().Data!.Outcome);
+    }
+
+    // ------------------------------------------------------------------ apply.monitor
+
+    /// <summary>An apply service on a fake machine, a capture that runs until it is stopped, and a clock the poll advances.</summary>
+    private sealed class Monitored
+    {
+        public FakeMachine Machine { get; } = new();
+        public StateStore Store { get; }
+        public ApplyService Applier { get; }
+        public MonitoredApply Run { get; }
+        public string File { get; }
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+        public Action? OnPoll { get; set; }
+
+        public Monitored(MonitorTests t)
+        {
+            Store = new StateStore(Path.Combine(t._dir, "apply"), secure: false);
+            Applier = new ApplyService(new Wfpu.Plan.ConfigService(new FakeEnv(), new FakeMachine.Live(Machine)), new FakeMachine.Live(Machine),
+                new FakeMachine.Writer(Machine), new FakeMachine.Deadman(), Store, () => true, () => Now, () => Machine.Wfp, binarySource: null,
+                [new FirewallApplier(Machine.Firewall)]);
+            var capture = new MonitorService(t._pktmon, t._task, new StateStore(Path.Combine(t._dir, "state"), secure: false), Path.Combine(t._dir, "captures"),
+                () => true, () => new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), (_, stop) => stop.WaitHandle.WaitOne(), binarySource: null, (_, _) => true);
+            Run = new MonitoredApply(Applier, capture, () => Now, (_, _) => { Now = Now.AddSeconds(10); OnPoll?.Invoke(); });
+            string text = System.IO.File.ReadAllText(Fx.Example("home-lockdown.json"));
+            File = Path.Combine(t._dir, "marked.json");
+            System.IO.File.WriteAllText(File, text.Insert(text.IndexOf('{') + 1, "\"apply\": { \"requireConfirmTimeout\": true, \"monitor\": true },"));
+        }
+
+        public QueryResult<ApplyView> Apply(CancellationToken cancel = default, Action<ApplyView>? opened = null) =>
+            Run.Run(new ApplyRequest(File, Wfpu.Plan.PlanMode.Replace, ["wfp", "link"], ConfirmTimeoutSeconds: 60), null, cancel, opened);
+
+        public bool Open => Machine.Wfp.Providers.Any(p => p.Key == Ownership.ProviderKey);
+    }
+
+    [Fact]
+    public void MonitoredApplyCapturesUntilTheDeadlineThenRevertsAndReportsBoth()
+    {
+        var m = new Monitored(this);
+        bool opened = false;
+        var r = m.Apply(opened: v =>
+        {
+            opened = true;
+            Assert.Equal("awaiting-confirm", v.Outcome);
+            Assert.True(m.Run.Capturing);
+            Assert.True(m.Open);
+            Assert.DoesNotContain("stop", _pktmon.Calls);
+        });
+
+        Assert.True(opened);
+        Assert.True(r.ExitCode == ExitCodes.Ok, r.Data!.Message);
+        Assert.Equal("reverted", r.Data!.Outcome);
+        Assert.Equal("reverted", r.Data.Revert!.Outcome);
+        Assert.Equal("captured", r.Data.Monitor!.Outcome);
+        Assert.True(File.Exists(r.Data.Monitor.Output));
+        Assert.False(m.Open);
+        Assert.Null(m.Store.Pending());
+        Assert.False(m.Run.Capturing);
+        Assert.True(m.Now >= new DateTimeOffset(2026, 12, 15, 12, 1, 0, TimeSpan.Zero) + MonitoredApply.Grace);    // the dead-man task had its chance
+    }
+
+    [Fact]
+    public void MonitoredApplyEndedEarlyRevertsAndFinishesTheCapture()
+    {
+        var m = new Monitored(this);
+        using var cancel = new CancellationTokenSource();
+        m.OnPoll = cancel.Cancel;                    // Ctrl+C during the first wait
+        var r = m.Apply(cancel.Token);
+        Assert.Equal("reverted", r.Data!.Outcome);
+        Assert.Equal("captured", r.Data.Monitor!.Outcome);
+        Assert.False(m.Open);
+        Assert.Equal(new DateTimeOffset(2026, 12, 15, 12, 0, 10, TimeSpan.Zero), m.Now);
+        Assert.Equal("nothing-to-do", Svc().Stop().Data!.Outcome);
+    }
+
+    [Fact]
+    public void MonitoredApplyEndsWhenItIsRevertedOrConfirmedElsewhere()
+    {
+        var m = new Monitored(this);
+        m.OnPoll = () => m.Applier.Revert(ifPending: true);
+        var r = m.Apply();
+        Assert.Equal(ExitCodes.Ok, r.ExitCode);
+        Assert.Equal("ended", r.Data!.Outcome);
+        Assert.Equal("captured", r.Data.Monitor!.Outcome);
+        Assert.False(m.Open);
+
+        var kept = new Monitored(this);
+        File.Delete(r.Data.Monitor.Output!);         // the fake clock gives both captures the same name
+        File.Delete(r.Data.Monitor.Drops!);
+        kept.OnPoll = () => kept.Applier.Confirm();
+        Assert.Equal("ended", kept.Apply().Data!.Outcome);
+        Assert.True(kept.Open);
+    }
+
+    [Fact]
+    public void MonitoredApplyChangesNothingWhenTheCaptureCannotStart()
+    {
+        var m = new Monitored(this);
+        _pktmon.Status = "Collected data: Packet counters. Log file: C:\\other.etl";
+        var r = m.Apply();
+        Assert.Equal("refused", r.Data!.Outcome);
+        Assert.Equal(ExitCodes.Blocked, r.ExitCode);
+        Assert.Contains("did not start", r.Data.Message);
+        Assert.Null(r.Data.Monitor);
+        Assert.Empty(m.Machine.Executed);
+        Assert.False(m.Run.Capturing);
     }
 
     [Fact]

@@ -248,6 +248,63 @@ public sealed class ApplyTests : IDisposable
         Assert.Contains(_m.Wfp.Providers, p => p.Key == Ownership.ProviderKey); // applied state stays
     }
 
+    // ------------------------------------------------------------------ apply requirements
+
+    private string Marked(string apply)
+    {
+        string text = File.ReadAllText(Home);
+        Directory.CreateDirectory(_root);
+        string path = Path.Combine(_root, "marked.json");
+        File.WriteAllText(path, text.Insert(text.IndexOf('{') + 1, $"\"apply\": {apply},"));
+        return path;
+    }
+
+    [Fact]
+    public void FileThatRequiresAConfirmTimeoutIsRefusedWithoutOne()
+    {
+        string path = Marked("""{ "requireConfirmTimeout": true }""");
+        var r = Svc().Apply(Req(path: path));
+        Assert.Equal("refused", r.Data!.Outcome);
+        Assert.Equal(ExitCodes.Usage, r.ExitCode);
+        Assert.Contains("--confirm-timeout", r.Data.Message);
+        Assert.Empty(_m.Executed);
+
+        Assert.Equal("dry-run", Svc().Apply(Req(path: path) with { DryRun = true }).Data!.Outcome);
+        Assert.Equal("awaiting-confirm", Svc().Apply(Req(timeout: 60, path: path)).Data!.Outcome);
+        Svc().Confirm();
+        // Taking it out again closes things: no timeout is asked for.
+        Assert.DoesNotContain("--confirm-timeout", Svc().Apply(Req(path: path) with { Mode = PlanMode.Remove }).Data!.Message ?? "");
+    }
+
+    [Fact]
+    public void FileThatRequiresACaptureStartsItBeforeTheFirstWrite()
+    {
+        string path = Marked("""{ "requireConfirmTimeout": true, "monitor": true }""");
+        Assert.Equal(ExitCodes.Blocked, Svc().Apply(Req(timeout: 60, path: path)).ExitCode);              // no capture service
+        Assert.Equal(ExitCodes.Usage, Svc().Apply(Req(timeout: 3601, path: path) with { StartCapture = _ => null }).ExitCode);
+
+        var busy = Svc().Apply(Req(timeout: 60, path: path) with { StartCapture = _ => "pktmon is busy" });
+        Assert.Equal("refused", busy.Data!.Outcome);
+        Assert.Contains("pktmon is busy", busy.Data.Message);
+        Assert.Empty(_m.Executed);
+
+        int asked = 0;
+        var r = Svc().Apply(Req(timeout: 60, path: path) with { StartCapture = s => { asked = s; Assert.Empty(_m.Executed); return null; } });
+        Assert.Equal("awaiting-confirm", r.Data!.Outcome);
+        Assert.Equal(60, asked);
+    }
+
+    [Fact]
+    public void ApplyRequirementsAreParsedAndNeverMerged()
+    {
+        Assert.Equal(new ApplyRequirements(true, true),
+            ConfigParser.Parse("""{ "schemaVersion": 1, "apply": { "requireConfirmTimeout": true, "monitor": true } }""", false).Config!.Apply);
+        Assert.False(ConfigParser.Parse("""{ "schemaVersion": 1, "apply": { "monitor": true } }""", false).Ok);
+        Assert.False(ConfigParser.Parse("""{ "schemaVersion": 1, "apply": { "other": true } }""", false).Ok);
+        Assert.True(ConfigParser.Parse("""{ "schemaVersion": 1, "apply": { "requireConfirmTimeout": true } }""", removeProfile: true).Ok);
+        Assert.DoesNotContain("apply", ConfigJson.Merge("""{ "schemaVersion": 1 }""", """{ "schemaVersion": 1, "apply": { "requireConfirmTimeout": true } }"""));
+    }
+
     [Fact]
     public void DeadmanRevertsOnlyAfterTheDeadline()
     {

@@ -91,7 +91,7 @@ wfpu apply profiles\sets\github.json --mode remove --confirm-timeout 120
 
 Pinned addresses (GitHub, Anthropic) change over time. Check program paths before applying.
 
-For temporary access, merge with `--confirm-timeout <seconds>` and don't confirm: the set is reverted when
+For temporary access, merge with `--confirm-timeout <time>` and don't confirm: the set is reverted when
 the time is up ([details](../README.md#temporary-changes-and-elevated-access)). For example, to look up
 addresses:
 

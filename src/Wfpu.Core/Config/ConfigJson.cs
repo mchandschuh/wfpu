@@ -55,6 +55,7 @@ public static class ConfigJson
                             if (list.All(x => (string)x! != comp)) list.Add((JsonNode)comp);
                         }
         }
+        // "apply" says how the file is applied; it is not part of what is applied, so it is never copied.
         return b.ToJsonString();
     }
 
