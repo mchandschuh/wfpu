@@ -89,6 +89,9 @@ public sealed record ApplyRequirements(bool RequireConfirmTimeout, bool Monitor)
     /// <summary>The range of <c>--confirm-timeout</c>.</summary>
     public const int MinSeconds = 30, MaxSeconds = 86400;
 
+    /// <summary>With <see cref="Monitor"/>: where the traffic report goes, a .json file or a folder. Null = beside the capture.</summary>
+    public string? ReportOutput { get; init; }
+
     /// <summary>What <c>wfpu apply</c> uses for the options the command line leaves out.</summary>
     public ApplyDefaults? Defaults { get; init; }
 

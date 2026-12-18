@@ -273,7 +273,8 @@ public static partial class ConfigParser
             }
             if (Has(root, "apply", out var ap) && IsObject(ap, "$.apply"))
             {
-                OnlyKeys(ap, "$.apply", ["requireConfirmTimeout", "monitor", "defaults"]);
+                OnlyKeys(ap, "$.apply", ["requireConfirmTimeout", "monitor", "reportOutput", "defaults"]);
+                string? reportOutput = Has(ap, "reportOutput", out var ro) ? Str(ro, "$.apply.reportOutput", min: 3) : null;
                 ApplyDefaults? defaults = null;
                 if (Has(ap, "defaults", out var de) && IsObject(de, "$.apply.defaults"))
                 {
@@ -296,7 +297,8 @@ public static partial class ConfigParser
                 bool timeout = Has(ap, "requireConfirmTimeout", out var rt) && (Bool(rt, "$.apply.requireConfirmTimeout") ?? false);
                 bool monitor = Has(ap, "monitor", out var mo) && (Bool(mo, "$.apply.monitor") ?? false);
                 if (monitor && !timeout) Err("$.apply.monitor", "monitor needs \"requireConfirmTimeout\": true: the capture runs until the change is reverted");
-                c = c with { Apply = new ApplyRequirements(timeout, monitor) { Defaults = defaults } };
+                if (reportOutput is not null && !monitor) Err("$.apply.reportOutput", "reportOutput needs \"monitor\": true: the report is made from the capture");
+                c = c with { Apply = new ApplyRequirements(timeout, monitor) { Defaults = defaults, ReportOutput = reportOutput } };
             }
             return c;
         }

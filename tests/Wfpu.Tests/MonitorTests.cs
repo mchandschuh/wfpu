@@ -286,6 +286,7 @@ public sealed class MonitorTests : IDisposable
         var kept = new Monitored(this);
         File.Delete(r.Data.Monitor.Output!);         // the fake clock gives both captures the same name
         File.Delete(r.Data.Monitor.Drops!);
+        File.Delete(r.Data.Monitor.Report!);
         kept.OnPoll = () => kept.Applier.Confirm();
         Assert.Equal("ended", kept.Apply().Data!.Outcome);
         Assert.True(kept.Open);

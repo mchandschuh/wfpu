@@ -228,6 +228,12 @@ is captured for as long as it is applied:
 5. It prints how the apply ended (`reverted`, or `ended` when it was already reverted or confirmed elsewhere)
    and the capture's files. With `--json` both are in the one envelope: `data.revert` and `data.monitor`.
 
+The capture keeps 768 bytes of each packet, enough for most TLS server names, and ends with a traffic report
+(`<capture>.report.json`, or where `apply.reportOutput` or `--report-output` says): each destination with its
+origin (Windows program, WSL), volume, names, whether the config that is applied again afterwards lists it, and
+flags. "Reverting..." and "Finishing the capture and its report..." are printed as those steps start: a
+revert takes around 20 seconds.
+
 If the `wfpu apply` process is killed, the monitor's watcher task stops and converts the capture, and the
 dead-man task still reverts the change at the deadline.
 

@@ -18,13 +18,23 @@ public sealed record MonitorRequest(
     string? Protocol = null,
     bool Full = false,
     bool AllComponents = false,
-    bool KeepEtl = false);
+    bool KeepEtl = false)
+{
+    /// <summary>Where the traffic report goes: a .json file, or a folder. Null = beside the capture.</summary>
+    public string? Report { get; init; }
+
+    /// <summary>Bytes kept of each packet when not <see cref="Full"/>. Null = 128.</summary>
+    public int? PacketBytes { get; init; }
+}
 
 /// <summary>Files a capture produced. <see cref="Etl"/> is null when it was deleted after conversion.</summary>
 public sealed record MonitorView(string Outcome, string? Message, string? Output, string? Drops, string? Etl, int Filters)
 {
     /// <summary>The <see cref="ActivityReport"/> JSON written beside the capture.</summary>
     public string? Activity { get; init; }
+
+    /// <summary>The <see cref="CaptureReport"/> JSON: the traffic by destination, origin and category.</summary>
+    public string? Report { get; init; }
 }
 
 /// <summary>
@@ -35,7 +45,8 @@ public sealed record MonitorView(string Outcome, string? Message, string? Output
 /// </summary>
 public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler stopper, StateStore store, string captureDir,
     Func<bool> elevated, Func<DateTimeOffset> now, Action<TimeSpan, CancellationToken> wait, string? binarySource,
-    Func<int, DateTimeOffset, bool>? ownerAlive = null, IEventLogs? events = null)
+    Func<int, DateTimeOffset, bool>? ownerAlive = null, IEventLogs? events = null,
+    Func<Wfpu.Config.WfpuConfig?>? applied = null, Func<IReadOnlyList<ReportInterface>>? interfaces = null)
 {
     public const string ResetHint =
         "To clear it, run 'wfpu monitor --reset-pktmon' (this stops any pktmon capture and removes all pktmon filters).";
@@ -52,6 +63,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         public DateTimeOffset Started { get; init; }
         public bool DnsLogEnabledByUs { get; init; }
         public Dictionary<int, string>? Programs { get; init; }
+        public string? Report { get; init; }
     }
 
     private static bool ProcessAlive(int pid, DateTimeOffset started)
@@ -74,7 +86,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
     public MonitorService() : this(new SystemPktmon(), SchtasksDeadman.ForMonitor(),
         new StateStore(ProgramData("wfpu-monitor")), ProgramData("wfpu-captures"),
         WfpuEnvironment.IsElevated, () => DateTimeOffset.Now, (d, ct) => ct.WaitHandle.WaitOne(d), AppContext.BaseDirectory,
-        events: new SystemEventLogs())
+        events: new SystemEventLogs(), applied: AppliedConfig, interfaces: CaptureReports.LocalInterfaces)
     { }
 
     private static string ProgramData(string name) =>
@@ -91,8 +103,8 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
 
         string output = r.Output is null ? Path.Combine(captureDir, $"capture-{now():yyyyMMdd-HHmmss}.pcapng") : Path.GetFullPath(r.Output);
         if (r.Output is null) SecureCaptureDir();
-        var session = new Session(Path.ChangeExtension(output, ".etl"), output, filters.Count, r.KeepEtl);
-        foreach (var path in new[] { session.Output, session.Etl, DropsPath(output), ActivityPath(output) })
+        var session = new Session(Path.ChangeExtension(output, ".etl"), output, filters.Count, r.KeepEtl) { Report = ReportPath(output, r.Report) };
+        foreach (var path in new[] { session.Output, session.Etl, DropsPath(output), ActivityPath(output), session.Report })
             if (File.Exists(path)) throw new ArgumentException($"{path} already exists");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
 
@@ -160,7 +172,7 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
     }
 
     private static string[] StartArgs(MonitorRequest r) =>
-        ["start", "--capture", "--comp", r.AllComponents ? "all" : "nics", "--pkt-size", r.Full ? "0" : "128"];
+        ["start", "--capture", "--comp", r.AllComponents ? "all" : "nics", "--pkt-size", r.Full ? "0" : $"{r.PacketBytes ?? 128}"];
 
     /// <summary>Records the session and arranges the stop before anything starts.</summary>
     private Session Begin(Session session, TimeSpan duration, List<string[]> filters, Action start)
@@ -255,11 +267,12 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         if (s.Filters > 0) pktmon.Run("filter", "remove");
         // Read before Forget, which turns the DNS log back off.
         string? activity = null, activityError = null;
+        ActivityReport? report = null;
         if (events is not null && s.Output.Length > 0)
         {
             try
             {
-                var report = Activity.Build(events, s.Started, now(), s.Programs ?? []);
+                report = Activity.Build(events, s.Started, now(), s.Programs ?? []);
                 File.WriteAllText(ActivityPath(s.Output), JsonSerializer.Serialize(report, ReportJson));
                 activity = ActivityPath(s.Output);
                 if (report.Warnings.Count > 0) activityError = string.Join("; ", report.Warnings);
@@ -281,7 +294,67 @@ public sealed partial class MonitorService(IPktmon pktmon, IDeadmanScheduler sto
         var captured = Result("captured", dropped.ExitCode == 0 && activityError is null ? ExitCodes.Ok : ExitCodes.Partial,
             dropped.ExitCode == 0 ? activityError : $"dropped packets could not be converted: {dropped.Output}",
             s.Output, dropped.ExitCode == 0 ? drops : null, keep ? s.Etl : null, s.Filters);
-        return captured with { Data = captured.Data! with { Activity = activity } };
+        var (written, problem) = WriteReport(s.Output, dropped.ExitCode == 0 ? drops : null, report, s.Report ?? ReportPath(s.Output, null));
+        var view = captured.Data! with { Activity = activity, Report = written };
+        if (problem is null) return captured with { Data = view };
+        return captured with { Data = view with { Message = view.Message is null ? problem : $"{view.Message}; {problem}" }, ExitCode = captured.ExitCode == ExitCodes.Ok ? ExitCodes.Partial : captured.ExitCode };
+    }
+
+    /// <summary>The applied config, from the ledger file: it needs no elevation and no WFP session.</summary>
+    private static Wfpu.Config.WfpuConfig? AppliedConfig()
+    {
+        try { return Wfpu.Plan.Ledger.TryLoad()?.AppliedConfig; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException) { return null; }
+    }
+
+    /// <summary>A .json path is the file; anything else is a folder that gets <c>&lt;capture&gt;.report.json</c>.</summary>
+    internal static string ReportPath(string capture, string? wanted)
+    {
+        string name = Path.GetFileNameWithoutExtension(capture) + ".report.json";
+        if (wanted is null) return Path.Combine(Path.GetDirectoryName(capture)!, name);
+        wanted = Path.GetFullPath(Environment.ExpandEnvironmentVariables(wanted));
+        return wanted.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? wanted : Path.Combine(wanted, name);
+    }
+
+    /// <summary>Builds the traffic report of a capture. Never throws: a capture is worth keeping without one.</summary>
+    private (string? Path, string? Problem) WriteReport(string capture, string? drops, ActivityReport? activity, string path)
+    {
+        try
+        {
+            Wfpu.Config.WfpuConfig? config = null;
+            try { config = applied?.Invoke(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException) { }
+            var report = CaptureReports.Build(capture, drops, activity, config, interfaces?.Invoke() ?? [], now(), $"wfpu {WfpuJson.Version}");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, JsonSerializer.Serialize(report, ReportJson));
+            return (path, null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return (null, $"traffic report not written: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Builds the traffic report of a capture made earlier, from its pcapng and the files beside it
+    /// (<c>.drops.pcapng</c>, <c>.activity.json</c>). Reads files only: no elevation, and pktmon is not touched.
+    /// </summary>
+    public QueryResult<MonitorView> Report(string capture, string? output = null)
+    {
+        capture = Path.GetFullPath(capture);
+        if (!File.Exists(capture)) throw new ArgumentException($"{capture} does not exist");
+        if (!capture.EndsWith(".pcapng", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("the capture must be a .pcapng file");
+        string drops = DropsPath(capture), activityPath = ActivityPath(capture);
+        ActivityReport? activity = null;
+        try
+        {
+            if (File.Exists(activityPath))
+                activity = JsonSerializer.Deserialize<ActivityReport>(File.ReadAllText(activityPath), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
+        var (written, problem) = WriteReport(capture, File.Exists(drops) ? drops : null, activity, ReportPath(capture, output));
+        return new("monitor report", new MonitorView(written is null ? "failed" : "reported", problem, capture, File.Exists(drops) ? drops : null, null, 0)
+            { Activity = activity is null ? null : activityPath, Report = written }, [], [], written is null ? ExitCodes.InternalError : ExitCodes.Ok);
     }
 
     private static readonly JsonSerializerOptions ReportJson = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };

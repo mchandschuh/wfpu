@@ -74,6 +74,17 @@ program's outbound connections, allowed and blocked. It turns the DNS Client log
 back off after. Connections need WFP connection auditing. A program with its own DNS resolver (Chrome by
 default) shows up only as traffic to port 53, without names. Without `-o` they go to `%ProgramData%\wfpu-captures`.
 
+It also writes `web.report.json`, the traffic sorted for review: every remote address and port with who
+talked to it (a Windows program, WSL, or WSL after NAT), bytes each way, the names it goes by (TLS, HTTP,
+DNS, hosts pins), whether the applied config lists it, and flags such as `unlisted`, `no-name`,
+`upload-heavy` and `unanswered`. It also lists the connections Windows blocked. The file starts with a
+`guide` that explains each field, so it can be handed to a person or a model as it is.
+
+- `--report-output <path>` puts the report elsewhere: a `.json` file, or a folder.
+- `monitor report <capture.pcapng>` builds the report again from an earlier capture. It needs no elevation.
+- Windows cannot see which Linux process sent WSL traffic, so `wsl` sources have no program.
+- Server names are often past the first 128 bytes. Use `--full` when the names matter; a file applied with
+  `apply.monitor` keeps 768 bytes of each packet.
 - `monitor --stream` prints packets to stdout as they arrive instead, until Ctrl+C, and writes no files.
   It is `pktmon`'s own text, so it can be piped but not used with `--json`.
 - `--ip`, `--port` and `--proto` narrow the capture. Packets are cut to 128 bytes unless you pass `--full`.
@@ -121,6 +132,7 @@ The file can also supply the options, so that `wfpu apply file.json` is enough:
 ```
 
 Anything typed on the command line wins. The default timeout is not used with `--mode remove`.
+`"reportOutput": "C:\\Reports"` in the same section (or `apply --report-output`) says where the traffic report goes.
 
 To open a single site for a while, `allow example.com --for 30m` does it without a config file.
 

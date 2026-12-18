@@ -19,6 +19,9 @@ public sealed class MonitoredApply(ApplyService applier, MonitorService? monitor
     /// <summary>How long after the deadline the dead-man task gets before the revert is done here instead.</summary>
     public static readonly TimeSpan Grace = TimeSpan.FromSeconds(30);
 
+    /// <summary>Bytes kept of each packet: enough for the server name in most TLS hellos, without the payloads.</summary>
+    public const int PacketBytes = 768;
+
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(500);
     private readonly Func<DateTimeOffset> _now = now ?? (() => DateTimeOffset.Now);
     private readonly Action<TimeSpan, CancellationToken> _wait = wait ?? ((d, ct) => ct.WaitHandle.WaitOne(d));
@@ -31,8 +34,10 @@ public sealed class MonitoredApply(ApplyService applier, MonitorService? monitor
     /// <param name="confirm">As for <see cref="ApplyService.Apply"/>.</param>
     /// <param name="cancel">Ends a monitored apply early: reverts it and finishes the capture.</param>
     /// <param name="opened">Called once the change is in place and being captured, with the apply's own result.</param>
+    /// <param name="reportOutput">Where the traffic report goes; null = what the file's apply.reportOutput says, else beside the capture.</param>
+    /// <param name="closing">Called when the change is about to be closed, and again when the capture is being finished.</param>
     public QueryResult<ApplyView> Run(ApplyRequest r, Func<PlanView, bool>? confirm = null, CancellationToken cancel = default,
-        Action<ApplyView>? opened = null)
+        Action<ApplyView>? opened = null, string? reportOutput = null, Action<string>? closing = null)
     {
         Task<QueryResult<MonitorView>>? capture = null;
         using var stop = new CancellationTokenSource();
@@ -42,7 +47,11 @@ public sealed class MonitoredApply(ApplyService applier, MonitorService? monitor
             if (monitor is null) return "this host has no capture service";
             // Longer than the opening, so that it is still running when the dead-man task reverts.
             var length = TimeSpan.FromSeconds(seconds) + Grace + Grace;
-            var request = new MonitorRequest(length < MonitorService.MaxDuration ? length : MonitorService.MaxDuration);
+            var request = new MonitorRequest(length < MonitorService.MaxDuration ? length : MonitorService.MaxDuration)
+            {
+                Report = reportOutput ?? ConfigParser.Load(r.Path, removeProfile: false).Config?.Apply?.ReportOutput,
+                PacketBytes = PacketBytes,
+            };
             var started = new TaskCompletionSource();
             capture = Task.Run(() => monitor.Capture(request, stop.Token, _ => started.TrySetResult()));
             try { Task.WaitAny(capture, started.Task); }
@@ -68,12 +77,14 @@ public sealed class MonitoredApply(ApplyService applier, MonitorService? monitor
                 opened?.Invoke(applied.Data);
                 while (!cancel.IsCancellationRequested && !capture.IsCompleted && applier.AwaitingConfirm() && _now() < deadline + Grace)
                     _wait(Poll, cancel);
+                if (applier.AwaitingConfirm()) closing?.Invoke("Reverting...");
                 revert = applier.Revert(ifPending: true);
             }
         }
         finally
         {
             // After the revert: the capture covers the whole opening.
+            closing?.Invoke("Finishing the capture and its report...");
             stop.Cancel();
             try { capture.Wait(); }
             catch (AggregateException) { }

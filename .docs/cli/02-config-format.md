@@ -364,6 +364,7 @@ change, the previous state is saved in the ledger, so `remove` restores it.
 "apply": {
   "requireConfirmTimeout": true,
   "monitor": true,
+  "reportOutput": "C:\\Reports",
   "defaults": { "mode": "merge", "confirmTimeout": "1h", "yes": true }
 }
 ```
@@ -373,6 +374,7 @@ change, the previous state is saved in the ledger, so `remove` restores it.
 | `requireConfirmTimeout` | `apply` refuses this file without `--confirm-timeout` (exit 2) |
 | `monitor` | `apply` captures packets, as `wfpu monitor` does, from just before the change until it is reverted. Needs `requireConfirmTimeout`; `--confirm-timeout` is then at most `1h` ([details](03-apply.md#monitored-applies)) |
 
+| `reportOutput` | With `monitor`: where the traffic report goes, a `.json` file or a folder (`%ENV%` allowed). Default: `<capture>.report.json` beside the capture. `apply --report-output` overrides it |
 | `defaults.mode` | `merge` or `replace`: used when `--mode` is not given. Without it `--mode` stays required |
 | `defaults.confirmTimeout` | `90s`, `10m`, `1h` or a number of seconds: used when `--confirm-timeout` is not given, except with `--mode remove`, so that taking the file out again stays out |
 | `defaults.yes` | `true` applies without the prompt, as `--yes` does |

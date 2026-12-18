@@ -200,9 +200,10 @@ public static class Program
             var full = new Option<bool>("--full") { Description = "Whole packets, including payloads (default: first 128 bytes)" };
             var all = new Option<bool>("--all-components") { Description = "Capture at every network stack component, not just adapters (repeats packets)" };
             var keep = new Option<bool>("--keep-etl") { Description = "Keep pktmon's .etl log next to the output" };
+            var report = new Option<string?>("--report-output") { Description = "Where the traffic report goes: a .json file, or a folder (default: <capture>.report.json beside the capture)", Recursive = true };
 
             var monitor = new Command("monitor", "Capture packets for a while with pktmon and convert to pcapng (needs elevation)");
-            foreach (var o in new Option[] { reset, stream, length, output, ip, port, proto, full, all, keep }) monitor.Options.Add(o);
+            foreach (var o in new Option[] { reset, stream, length, output, ip, port, proto, full, all, keep, report }) monitor.Options.Add(o);
             monitor.SetAction(pr => Guard(pr, monitor, () =>
             {
                 var service = monitorService;
@@ -214,7 +215,8 @@ public static class Program
                 }
                 if (live && pr.GetValue(_json)) throw new ArgumentException("--stream prints pktmon's text and cannot be used with --json");
                 var request = new MonitorRequest(ParseDuration(pr.GetValue(length) ?? (live ? "1h" : "60s")), pr.GetValue(output), pr.GetValue(ip), pr.GetValue(port),
-                    pr.GetValue(proto), pr.GetValue(full), pr.GetValue(all), pr.GetValue(keep));
+                    pr.GetValue(proto), pr.GetValue(full), pr.GetValue(all), pr.GetValue(keep)) { Report = pr.GetValue(report) };
+                if (live && request.Report is not null) throw new ArgumentException("--stream writes no files: drop --report-output");
                 using var cancel = new CancelSignals();
                 if (live)
                 {
@@ -226,6 +228,11 @@ public static class Program
                 Action<string>? progress = pr.GetValue(_json) ? null : stdout.WriteLine;
                 return EmitMonitor(pr, monitor, service.Capture(request, cancel.Token, progress));
             }));
+            var capture = new Argument<string>("capture") { Description = "A .pcapng file that 'wfpu monitor' wrote" };
+            var again = new Command("report", "Build the traffic report of an earlier capture, from its .pcapng and the files beside it");
+            again.Arguments.Add(capture);
+            again.SetAction(pr => Guard(pr, again, () => EmitMonitor(pr, again, monitorService.Report(pr.GetValue(capture)!, pr.GetValue(report)))));
+            monitor.Subcommands.Add(again);
             var stop = new Command("stop", "Stop and convert a capture that 'wfpu monitor' did not finish (needs elevation)");
             stop.SetAction(pr => Guard(pr, stop, () => EmitMonitor(pr, stop, monitorService.Stop())));
             monitor.Subcommands.Add(stop);
@@ -253,6 +260,7 @@ public static class Program
             if (v.Drops is not null) stdout.WriteLine($"drops:   {v.Drops}");
             if (v.Etl is not null) stdout.WriteLine($"etl:     {v.Etl}");
             if (v.Activity is not null) stdout.WriteLine($"names:   {v.Activity}");
+            if (v.Report is not null) stdout.WriteLine($"report:  {v.Report}");
         }
 
         /// <summary>
@@ -372,9 +380,10 @@ public static class Program
             var aDry = new Option<bool>("--dry-run") { Description = "Plan and check everything, change nothing" };
             var aYes = new Option<bool>("--yes", "-y") { Description = "Do not ask for confirmation (required with --json)" };
             var aTimeout = new Option<string?>("--confirm-timeout") { Description = "How long until a SYSTEM task reverts the apply unless 'wfpu confirm' runs: 90s, 10m, 1h, or a number of seconds (30s to 24h; at most 1h for a file with apply.monitor). Use it whenever the change could cut you off" };
+            var aReport = new Option<string?>("--report-output") { Description = "For a file with apply.monitor: where the traffic report goes, a .json file or a folder (default: the file's apply.reportOutput, else beside the capture)" };
             var apply = new Command("apply", "Apply a config, verify, and record it (needs elevation)");
             apply.Arguments.Add(aFile);
-            foreach (var o in new Option[] { aMode, aScope, aMissing, aDry, aYes, aTimeout }) apply.Options.Add(o);
+            foreach (var o in new Option[] { aMode, aScope, aMissing, aDry, aYes, aTimeout, aReport }) apply.Options.Add(o);
             apply.SetAction(pr => Guard(pr, apply, () =>
             {
                 bool json = pr.GetValue(_json), dry = pr.GetValue(aDry);
@@ -415,7 +424,7 @@ public static class Program
                     PlanRenderers.Apply(opened, stdout);
                     stdout.WriteLine($"Capturing packets until it is reverted at {opened.ConfirmBy:HH:mm:ss}. Press Ctrl+C to revert now.");
                     stdout.Flush();
-                }));
+                }, pr.GetValue(aReport), json ? null : step => { stdout.WriteLine(step); stdout.Flush(); }));
             }));
             root.Subcommands.Add(apply);
 

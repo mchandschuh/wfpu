@@ -278,6 +278,7 @@
       "properties": {
         "requireConfirmTimeout": { "type": "boolean", "default": false, "description": "Refuse to apply this file without --confirm-timeout." },
         "monitor": { "type": "boolean", "default": false, "description": "Capture packets (wfpu monitor) from just before the change until it is reverted. Needs requireConfirmTimeout; --confirm-timeout is then at most 1h." },
+        "reportOutput": { "type": "string", "minLength": 3, "description": "With monitor: where the traffic report goes, a .json file or a folder. Default: beside the capture." },
         "defaults": {
           "description": "What 'wfpu apply' uses for options the command line leaves out. They then go through the same checks as if typed.",
           "type": "object",

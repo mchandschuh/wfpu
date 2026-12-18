@@ -136,6 +136,7 @@ public class CliJsonTests
         "apply" => ["config.json", "--mode", "replace", "--yes"],
         "remove-all" => ["--yes-i-am-sure"],
         "allow" or "disallow" => ["example.com"],
+        "monitor report" => ["capture.pcapng"],
         _ => [],
     };
 
